@@ -1,10 +1,13 @@
 import { execFile } from 'node:child_process';
+import { createServer } from 'node:http';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { GitClient, pullArgs } from '../src/git/GitClient';
+import { GitClient } from '../src/git/GitClient';
+import { GitCommandError, sameWorktreePath } from '../src/git/checkout';
+import { SyncError } from '../src/git/syncRecovery';
 
 const execFileAsync = promisify(execFile);
 const temporaryRepositories: string[] = [];
@@ -38,7 +41,46 @@ async function addBareRemote(root: string, name = 'origin', publishMain = true):
   return remote;
 }
 
+async function syncPair(): Promise<{ root: string; remote: string; peer: string; initial: string }> {
+  const root = await createRepository();
+  const remote = await addBareRemote(root, 'company', false);
+  await git(root, ['push', '-u', 'company', 'main:refs/heads/review/main']);
+  const peer = await fs.mkdtemp(path.join(os.tmpdir(), 'ideagit-sync-peer-'));
+  temporaryRepositories.push(peer);
+  await git(peer, ['clone', '--config', 'core.autocrlf=false', '--branch', 'review/main', remote, '.']);
+  await git(peer, ['config', 'user.name', 'IdeaGit Sync Peer']);
+  await git(peer, ['config', 'user.email', 'ideagit-sync@example.test']);
+  return { root, remote, peer, initial: await git(root, ['rev-parse', 'HEAD']) };
+}
+
+async function advanceSyncPeer(peer: string, file = 'remote.txt', content = 'remote change\n'): Promise<string> {
+  await fs.writeFile(path.join(peer, file), content);
+  await git(peer, ['add', '-f', '--', file]);
+  await git(peer, ['commit', '-m', 'remote work']);
+  await git(peer, ['push', 'origin', 'review/main']);
+  return git(peer, ['rev-parse', 'HEAD']);
+}
+
+async function expectSyncError(promise: Promise<void>, shape: Partial<SyncError>): Promise<SyncError> {
+  const error: unknown = await promise.catch((result: unknown) => result);
+  expect(error).toBeInstanceOf(SyncError);
+  expect(error).toMatchObject(shape);
+  return error as SyncError;
+}
+
+async function syncHttpServer(status: number) {
+  const server = createServer((_request, response) => {
+    response.writeHead(status, status === 401 ? { 'WWW-Authenticate': 'Basic realm="git"' } : {});
+    response.end();
+  });
+  await new Promise<void>((resolve, reject) => server.listen(0, '127.0.0.1', resolve).once('error', reject));
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('HTTP fixture unavailable');
+  return { url: `http://127.0.0.1:${address.port}/repo.git`, close: () => new Promise<void>(resolve => server.close(() => resolve())) };
+}
+
 afterEach(async () => {
+  vi.unstubAllEnvs();
   await Promise.all(temporaryRepositories.splice(0).map((root) => fs.rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })));
 });
 
@@ -161,10 +203,211 @@ describe('GitClient integration', { timeout: 15_000 }, () => {
     expect(recent[0]?.hash).toBe(await git(root, ['rev-parse', 'HEAD']));
   });
 
-  it('maps pull intent to explicit, predictable Git strategies', () => {
-    expect(pullArgs('ff-only')).toEqual(['pull', '--ff-only']);
-    expect(pullArgs('rebase')).toEqual(['pull', '--rebase']);
-    expect(pullArgs('merge')).toEqual(['pull', '--no-rebase']);
+  it('fast-forwards only the configured upstream without pruning, tagging or refreshing other tracking refs', async () => {
+    const { root, remote, peer, initial } = await syncPair();
+    await addBareRemote(root, 'origin');
+    await git(root, ['config', '--unset-all', 'remote.company.fetch']);
+    await git(root, ['config', '--add', 'remote.company.fetch', '+refs/heads/review/*:refs/remotes/company/custom/*']);
+    await git(root, ['fetch', '--no-tags', 'company']);
+    await git(root, ['config', 'fetch.prune', 'true']);
+    await git(root, ['config', 'fetch.pruneTags', 'true']);
+    await git(root, ['config', 'pull.rebase', 'true']);
+    await git(root, ['config', 'merge.ff', 'false']);
+    await git(root, ['update-ref', 'refs/remotes/company/custom/unused', initial]);
+    await git(root, ['config', '--add', 'remote.company.fetch', '+refs/heads/review/main:refs/remotes/company/duplicate-main']);
+    const next = await advanceSyncPeer(peer);
+    await git(peer, ['push', 'origin', 'HEAD:refs/heads/review/other', 'HEAD:refs/tags/unsolicited']);
+    await fs.appendFile(path.join(root, 'beta.txt'), 'keep this local edit\n');
+    await new GitClient(root).pull();
+    expect(await git(root, ['rev-parse', 'HEAD'])).toBe(next);
+    expect(await git(root, ['rev-parse', 'company/custom/main'])).toBe(next);
+    expect(await git(root, ['rev-parse', 'company/custom/unused'])).toBe(initial);
+    expect(await git(root, ['rev-parse', 'origin/main'])).toBe(initial);
+    expect(await git(root, ['for-each-ref', '--format=%(refname)', 'refs/remotes/company/custom/other', 'refs/remotes/company/duplicate-main', 'refs/tags'])).toBe('');
+    expect(await git(remote, ['rev-parse', 'refs/heads/review/other'])).toBe(next);
+    expect(await fs.readFile(path.join(root, 'beta.txt'), 'utf8')).toBe('beta\nkeep this local edit\n');
+  });
+
+  it.each(['merge', 'rebase'] as const)('reports divergence after fetching and requires explicit %s to integrate', async strategy => {
+    const { root, peer, initial } = await syncPair();
+    await fs.writeFile(path.join(root, 'local.txt'), 'local change\n');
+    await git(root, ['add', 'local.txt']);
+    await git(root, ['commit', '-m', 'local work']);
+    await git(root, ['branch', 'also-at-local-tip']);
+    await git(root, ['config', 'rebase.updateRefs', 'true']);
+    await git(root, ['config', 'pull.ff', 'only']);
+    const old = await git(root, ['rev-parse', 'HEAD']);
+    const next = await advanceSyncPeer(peer);
+    const client = new GitClient(root);
+    await expectSyncError(client.pull(), { operation: 'pull', code: 'diverged', phase: 'integration', fetched: true,
+      branch: 'main', remote: 'company', upstream: 'company/review/main', strategy: 'ff-only', ahead: 1, behind: 1 });
+    expect(await git(root, ['rev-parse', 'HEAD'])).toBe(old);
+    expect(await git(root, ['rev-parse', 'company/review/main'])).toBe(next);
+    expect(await git(root, ['status', '--porcelain'])).toBe('');
+    await client.pull(strategy, 'main');
+    const parents = (await git(root, ['show', '-s', '--format=%P', 'HEAD'])).split(' ');
+    expect(parents).toEqual(strategy === 'merge' ? [old, next] : [next]);
+    expect(await git(root, ['rev-parse', 'also-at-local-tip'])).toBe(old);
+    expect(await git(root, ['merge-base', old, next])).toBe(initial);
+    expect(await fs.readFile(path.join(root, 'local.txt'), 'utf8')).toBe('local change\n');
+    expect(await fs.readFile(path.join(root, 'remote.txt'), 'utf8')).toBe('remote change\n');
+  });
+
+  it('does not replay retired upstream commits when explicitly rebasing onto a rewritten remote', async () => {
+    const { root, peer, initial } = await syncPair();
+    const client = new GitClient(root);
+    const retired = await advanceSyncPeer(peer, 'retired.txt');
+    await client.pull();
+    await fs.writeFile(path.join(root, 'local.txt'), 'local change\n');
+    await git(root, ['add', 'local.txt']);
+    await git(root, ['commit', '-m', 'local work']);
+    await git(peer, ['reset', '--hard', initial]);
+    await git(peer, ['commit', '--allow-empty', '-m', 'replacement remote work']);
+    await git(peer, ['push', `--force-with-lease=refs/heads/review/main:${retired}`, 'origin', 'review/main']);
+    const next = await git(peer, ['rev-parse', 'HEAD']);
+    await client.pull('rebase');
+    expect(await git(root, ['rev-parse', 'HEAD^'])).toBe(next);
+    expect(await git(root, ['rev-parse', 'company/review/main'])).toBe(next);
+    expect(await git(root, ['log', '-1', '--format=%s'])).toBe('local work');
+    await expect(fs.stat(path.join(root, 'retired.txt'))).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(await fs.readFile(path.join(root, 'local.txt'), 'utf8')).toBe('local change\n');
+  });
+
+  it('distinguishes no upstream, stale checkout, and a deleted upstream without trusting stale tracking data', async () => {
+    const { root, remote, initial } = await syncPair();
+    const client = new GitClient(root);
+    await git(root, ['branch', '--no-track', 'scratch']);
+    await git(root, ['switch', 'scratch']);
+    await expectSyncError(client.pull('ff-only', 'main'), { code: 'unknown', branch: 'scratch', phase: 'preflight', fetched: false });
+    await expectSyncError(client.pull(), { code: 'no-upstream', branch: 'scratch', phase: 'preflight', fetched: false });
+    await git(root, ['switch', 'main']);
+    await git(root, ['branch', '--track', 'review', 'company/review/main']);
+    await git(remote, ['update-ref', '-d', 'refs/heads/review/main']);
+    const shape = { code: 'upstream-deleted', phase: 'fetch', fetched: false, remote: 'company', upstream: 'company/review/main' } as const;
+    const error = await expectSyncError(client.pull(), { ...shape, operation: 'pull', branch: 'main' });
+    expect(error.gitError).toBeInstanceOf(GitCommandError);
+    expect(error.gitError?.exitCode).toBe(128);
+    expect(error.gitError?.stderr).toContain('refs/heads/review/main');
+    await expectSyncError(client.updateLocalBranch('review'), { ...shape, operation: 'update', branch: 'review' });
+    expect(await git(root, ['rev-parse', 'company/review/main'])).toBe(initial);
+    await git(root, ['update-ref', '-d', 'refs/remotes/company/review/main']);
+    await expectSyncError(client.pull(), shape);
+    expect(await git(root, ['rev-parse', 'HEAD'])).toBe(initial);
+    expect(await git(root, ['rev-parse', 'review'])).toBe(initial);
+  });
+
+  it('refuses symbolic tracking refs that could mutate an unrelated local branch', async () => {
+    const { root, peer, initial } = await syncPair();
+    await git(root, ['branch', '--track', 'review', 'company/review/main']);
+    await git(root, ['branch', 'unrelated']);
+    await git(root, ['symbolic-ref', 'refs/remotes/company/review/main', 'refs/heads/unrelated']);
+    await advanceSyncPeer(peer);
+    const client = new GitClient(root);
+    await expectSyncError(client.pull(), { code: 'unknown', phase: 'preflight', fetched: false });
+    await expectSyncError(client.updateLocalBranch('review'), { code: 'unknown', phase: 'preflight', fetched: false });
+    for (const ref of ['HEAD', 'review', 'unrelated', 'company/review/main']) expect(await git(root, ['rev-parse', ref])).toBe(initial);
+  });
+
+  it('pulls the first commit into an empty clone without overwriting ignored local files', async () => {
+    const publisher = await createRepository();
+    const remote = await addBareRemote(publisher, 'company', false);
+    await git(remote, ['symbolic-ref', 'HEAD', 'refs/heads/main']);
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'ideagit-unborn-sync-'));
+    temporaryRepositories.push(root);
+    await git(root, ['clone', '--config', 'core.autocrlf=false', remote, '.']);
+    const client = new GitClient(root);
+    await expectSyncError(client.pull(), { phase: 'fetch', code: 'upstream-deleted', branch: 'main', upstream: 'origin/main', fetched: false });
+    await git(publisher, ['push', 'company', 'main']);
+    await fs.writeFile(path.join(root, '.git', 'info', 'exclude'), 'alpha.txt\n');
+    await fs.writeFile(path.join(root, 'alpha.txt'), 'keep ignored content\n');
+    await expectSyncError(client.pull(), { phase: 'integration', code: 'dirty-worktree', branch: 'main', fetched: true });
+    expect(await fs.readFile(path.join(root, 'alpha.txt'), 'utf8')).toBe('keep ignored content\n');
+    await expect(git(root, ['rev-parse', '--verify', 'HEAD'])).rejects.toThrow();
+    await fs.rename(path.join(root, 'alpha.txt'), path.join(root, 'saved-alpha.txt'));
+    await client.pull();
+    expect(await git(root, ['rev-parse', 'HEAD'])).toBe(await git(publisher, ['rev-parse', 'HEAD']));
+    expect(await fs.readFile(path.join(root, 'alpha.txt'), 'utf8')).toBe('alpha\n');
+    expect(await fs.readFile(path.join(root, 'saved-alpha.txt'), 'utf8')).toBe('keep ignored content\n');
+  });
+
+  it('restores a locally missing tracking ref if the server branch still exists', async () => {
+    const { root, peer } = await syncPair();
+    const next = await advanceSyncPeer(peer);
+    await git(root, ['update-ref', '-d', 'refs/remotes/company/review/main']);
+    await new GitClient(root).pull();
+    expect(await git(root, ['rev-parse', 'HEAD'])).toBe(next);
+    expect(await git(root, ['rev-parse', 'company/review/main'])).toBe(next);
+  });
+
+  it.each([[401, 'authentication'], [503, 'network']] as const)('reports HTTP %i as a %s fetch failure', async (status, code) => {
+    const { root, initial } = await syncPair();
+    const server = await syncHttpServer(status);
+    vi.stubEnv('GIT_TERMINAL_PROMPT', '0');
+    try {
+      await git(root, ['config', 'credential.helper', '']);
+      await git(root, ['remote', 'set-url', 'company', server.url]);
+      const error = await expectSyncError(new GitClient(root).pull(), { code, fetched: false, phase: 'fetch', remote: 'company' });
+      expect(error.gitError?.stderr).toBeTruthy();
+      expect(await git(root, ['rev-parse', 'HEAD'])).toBe(initial);
+      expect(await git(root, ['rev-parse', 'company/review/main'])).toBe(initial);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('reports dirty fast-forward after refresh and never inherits auto-stash settings', async () => {
+    const { root, peer, initial } = await syncPair();
+    await git(root, ['config', 'merge.autostash', 'true']);
+    await git(root, ['config', 'rebase.autostash', 'true']);
+    const next = await advanceSyncPeer(peer, 'alpha.txt');
+    await fs.writeFile(path.join(root, 'alpha.txt'), 'keep staged\n');
+    await git(root, ['add', 'alpha.txt']);
+    await fs.appendFile(path.join(root, 'alpha.txt'), 'keep worktree\n');
+    const client = new GitClient(root);
+    await expectSyncError(client.pull('rebase'), { code: 'dirty-worktree', phase: 'preflight', fetched: false });
+    expect(await git(root, ['rev-parse', 'company/review/main'])).toBe(initial);
+    const error = await expectSyncError(client.pull(), { code: 'dirty-worktree', phase: 'integration', fetched: true });
+    expect(error.gitError?.exitCode).toBe(1);
+    expect(await git(root, ['rev-parse', 'HEAD'])).toBe(initial);
+    expect(await git(root, ['rev-parse', 'company/review/main'])).toBe(next);
+    expect(await git(root, ['show', ':alpha.txt'])).toBe('keep staged');
+    expect(await fs.readFile(path.join(root, 'alpha.txt'), 'utf8')).toBe('keep staged\nkeep worktree\n');
+    expect(await git(root, ['stash', 'list'])).toBe('');
+  });
+
+  it.each(['merge', 'rebase'] as const)('detects a real %s conflict and preserves Git’s operation for recovery', async strategy => {
+    const { root, peer } = await syncPair();
+    await fs.writeFile(path.join(root, 'alpha.txt'), 'local tracked work\n');
+    await git(root, ['commit', '-am', 'local work']);
+    const local = await git(root, ['rev-parse', 'HEAD']);
+    const next = await advanceSyncPeer(peer, 'alpha.txt');
+    const client = new GitClient(root);
+    const error = await expectSyncError(client.pull(strategy), { code: 'conflict', phase: 'integration', fetched: true, operation: 'pull', strategy, ahead: 1, behind: 1 });
+    expect(error.gitError).toBeInstanceOf(GitCommandError);
+    expect(await client.workflows.operationState()).toMatchObject({ kind: strategy, files: ['alpha.txt'] });
+    expect(await git(root, ['rev-parse', 'refs/heads/main'])).toBe(local);
+    expect(await git(root, ['rev-parse', 'company/review/main'])).toBe(next);
+    await expectSyncError(client.pull(), { code: 'conflict', phase: 'preflight', fetched: false });
+    await fs.writeFile(path.join(root, 'alpha.txt'), 'reviewed resolution\n');
+    await git(root, ['add', 'alpha.txt']);
+    await expectSyncError(client.pull(), { code: 'operation-in-progress', phase: 'preflight', fetched: false });
+  });
+
+  it('does not overwrite an ignored file during either fast-forward or rebase', async () => {
+    const { root, peer, initial } = await syncPair();
+    await fs.writeFile(path.join(root, '.git', 'info', 'exclude'), 'remote.txt\n');
+    await fs.writeFile(path.join(root, 'remote.txt'), 'keep ignored content\n');
+    const next = await advanceSyncPeer(peer);
+    const client = new GitClient(root);
+    await expectSyncError(client.pull(), { phase: 'integration', code: 'dirty-worktree', fetched: true });
+    expect(await git(root, ['rev-parse', 'HEAD'])).toBe(initial);
+    await git(root, ['commit', '--allow-empty', '-m', 'local work']);
+    const old = await git(root, ['rev-parse', 'HEAD']);
+    await expectSyncError(client.pull('rebase'), { phase: 'integration', code: 'dirty-worktree', fetched: true });
+    expect(await git(root, ['rev-parse', 'HEAD'])).toBe(old);
+    expect(await git(root, ['rev-parse', 'company/review/main'])).toBe(next);
+    expect(await fs.readFile(path.join(root, 'remote.txt'), 'utf8')).toBe('keep ignored content\n');
+    expect(await git(root, ['stash', 'list'])).toBe('');
   });
 
   it('reports when the graph history window has more commits to load', async () => {
@@ -502,9 +745,63 @@ describe('GitClient integration', { timeout: 15_000 }, () => {
     await git(root, ['switch', 'main']);
     const before = await git(root, ['rev-parse', 'feature/diverged']);
     const head = await git(root, ['rev-parse', 'HEAD']);
-    await expect(new GitClient(root).updateLocalBranch('feature/diverged')).rejects.toThrow('diverge');
+    await expectSyncError(new GitClient(root).updateLocalBranch('feature/diverged'), { operation: 'update', code: 'diverged',
+      phase: 'integration', branch: 'feature/diverged', fetched: true, ahead: 1, behind: 1 });
     expect(await git(root, ['rev-parse', 'feature/diverged'])).toBe(before);
+    expect(await git(root, ['rev-parse', 'origin/feature/diverged'])).toBe(await git(peer, ['rev-parse', 'HEAD']));
     expect(await git(root, ['rev-parse', 'HEAD'])).toBe(head);
+  });
+
+  it.each(['before-fetch', 'after-fetch', 'during-ref-write'] as const)('protects a branch opened in another worktree %s', async timing => {
+    const { root, peer, initial } = await syncPair();
+    await git(root, ['branch', '--track', 'review', 'company/review/main']);
+    const next = await advanceSyncPeer(peer);
+    const linkedRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'ideagit-occupied-sync-'));
+    temporaryRepositories.push(linkedRoot);
+    const occupy = async () => {
+      await git(root, ['worktree', 'add', '--', linkedRoot, 'review']);
+      await fs.writeFile(path.join(linkedRoot, 'local.txt'), 'keep this worktree edit\n');
+    };
+    const client = new GitClient(root);
+    const runner = client as unknown as { runSync(args: string[]): Promise<string> };
+    const originalRun = runner.runSync.bind(client);
+    if (timing === 'before-fetch') await occupy();
+    else vi.spyOn(runner, 'runSync').mockImplementation(async args => {
+      if (timing === 'during-ref-write' && args[0] === '-c' && args[2] === 'fetch') await occupy();
+      const result = await originalRun(args);
+      if (timing === 'after-fetch' && args[0] === 'fetch') await occupy();
+      return result;
+    });
+    const fetched = timing !== 'before-fetch';
+    const error = await expectSyncError(client.updateLocalBranch('review'), { code: 'checked-out-in-other-worktree',
+      operation: 'update', phase: fetched ? 'integration' : 'preflight', fetched, branch: 'review' });
+    expect(error.occupiedWorktree?.status).toBe('live');
+    expect(error.worktreePath && sameWorktreePath(await fs.realpath(error.worktreePath), await fs.realpath(linkedRoot))).toBe(true);
+    if (timing === 'during-ref-write') expect(error.gitError?.stderr).toContain('checked out at');
+    expect(await git(root, ['rev-parse', 'refs/heads/review'])).toBe(initial);
+    expect(await git(linkedRoot, ['rev-parse', 'HEAD'])).toBe(initial);
+    expect(await git(root, ['rev-parse', 'company/review/main'])).toBe(fetched ? next : initial);
+    expect(await fs.readFile(path.join(linkedRoot, 'local.txt'), 'utf8')).toBe('keep this worktree edit\n');
+  });
+
+  it('preserves a concurrent local commit even if the target moved after the update recheck', async () => {
+    const { root, peer, initial } = await syncPair();
+    await git(root, ['branch', '--track', 'review', 'company/review/main']);
+    const tree = await git(root, ['rev-parse', 'HEAD^{tree}']);
+    const concurrent = await git(root, ['commit-tree', tree, '-p', initial, '-m', 'concurrent local commit']);
+    const next = await advanceSyncPeer(peer);
+    const client = new GitClient(root);
+    const runner = client as unknown as { runSync(args: string[]): Promise<string> };
+    const originalRun = runner.runSync.bind(client);
+    vi.spyOn(runner, 'runSync').mockImplementation(async args => {
+      if (args[0] === '-c' && args[2] === 'fetch') await git(root, ['update-ref', 'refs/heads/review', concurrent, initial]);
+      return originalRun(args);
+    });
+    const error = await expectSyncError(client.updateLocalBranch('review'), { phase: 'integration', code: 'unknown', fetched: true });
+    expect(error.gitError?.stderr).toContain('non-fast-forward');
+    expect(await git(root, ['rev-parse', 'refs/heads/review'])).toBe(concurrent);
+    expect(await git(root, ['rev-parse', 'company/review/main'])).toBe(next);
+    expect(await git(root, ['rev-parse', 'HEAD'])).toBe(initial);
   });
 
   it('builds a real multi-parent graph with branch refs and commit details', async () => {

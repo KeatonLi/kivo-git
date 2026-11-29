@@ -57,6 +57,17 @@ describe('agentic worktree review host', () => {
     f.controller.dispose();
   });
 
+  it('opens only the registered target and sends its exact ID and version to History', async () => {
+    const f = fixture();
+    const { id, version } = (await f.list()).find(entry => entry.id === 'linked')!;
+    await f.controller.open(root, { path: '/other/task', branch: 'task' });
+    expect(f.result('worktreeReviewShown')).toMatchObject({ root, entryId: id, entryVersion: version });
+    f.inventory.entries[1]!.branch = 'other';
+    await expect(f.controller.open(root, { path: '/other/task', branch: 'task' })).rejects.toThrow('no longer available');
+    expect(f.focus).toHaveBeenCalledOnce();
+    f.controller.dispose();
+  });
+
   it('requires a pinned commit and exact file, leaving a moved head pending', async () => {
     const f = fixture();
     const { id, version } = (await f.list()).find(entry => entry.id === 'linked')!;

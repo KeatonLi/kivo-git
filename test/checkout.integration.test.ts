@@ -29,7 +29,8 @@ describe('checkout and linked worktree recovery', { timeout: 15000 }, () => {
     await fs.appendFile(path.join(root, 'file.txt'), 'unstaged\n'); await fs.writeFile(path.join(root, 'new.txt'), 'untracked');
     const index = await git(root, 'show', ':file.txt');
     const error = await client.stashAndCheckout('feature', false).catch(error => error);
-    expect(error).toBeInstanceOf(CheckoutError); expect(error.code).toBe('worktree-occupied');
+    expect(error).toBeInstanceOf(CheckoutError);
+    expect(error).toMatchObject({ code: 'worktree-occupied', targetBranch: 'feature', occupiedWorktree: { status: 'live' } });
     expect(await fs.realpath(error.worktreePath)).toBe(await fs.realpath(linked));
     expect(await git(root, 'branch', '--show-current')).toBe('main'); expect(await client.workflows.stashes()).toEqual([]);
     expect(await git(root, 'show', ':file.txt')).toBe(index); expect(await fs.readFile(path.join(root, 'file.txt'), 'utf8')).toBe('staged\nunstaged\n');
@@ -40,6 +41,68 @@ describe('checkout and linked worktree recovery', { timeout: 15000 }, () => {
     const reverseError = await other.checkout('main', false).catch(error => error);
     expect(reverseError).toMatchObject({ code: 'worktree-occupied' });
     expect(await fs.realpath(reverseError.worktreePath)).toBe(await fs.realpath(root));
+  });
+
+  it('can open a locked but live worktree, and does not report the current checkout as occupied', async () => {
+    const { root, parent, client } = await repository(), linked = path.join(parent, 'locked worktree');
+    await git(root, 'worktree', 'add', '-b', 'feature', linked);
+    await git(root, 'worktree', 'lock', linked);
+    const fromSubdirectory = path.join(linked, 'subfolder'); await fs.mkdir(fromSubdirectory);
+    const error = await client.checkCheckout('feature', false).catch(error => error);
+    expect(error).toMatchObject({ code: 'worktree-occupied', targetBranch: 'feature', occupiedWorktree: { status: 'live', locked: '' } });
+    expect(await fs.realpath(error.worktreePath)).toBe(await fs.realpath(linked));
+    const branch = (await client.snapshot(5)).branches.find(branch => branch.name === 'feature');
+    expect(branch).toMatchObject({ worktreePath: error.worktreePath, occupiedWorktree: error.occupiedWorktree });
+    const current = new GitClient(fromSubdirectory);
+    expect(await current.getOccupiedWorktree('feature')).toBeUndefined();
+    expect((await current.snapshot(5)).branches.find(branch => branch.name === 'feature')).not.toHaveProperty('occupiedWorktree');
+  });
+
+  it.each(['prunable', 'missing', 'unavailable'] as const)('blocks a registration classified as %s without stashing or cleaning it up', async status => {
+    const { root, parent, client } = await repository(), linked = path.join(parent, 'registered'), moved = path.join(parent, 'moved');
+    await git(root, 'worktree', 'add', '-b', 'feature', linked);
+    if (status !== 'prunable') await git(root, 'worktree', 'lock', '--reason', 'removable drive', linked);
+    await fs.writeFile(path.join(linked, 'keep.txt'), 'retain original worktree');
+    await fs.rename(linked, moved);
+    if (status === 'unavailable') {
+      await fs.mkdir(linked);
+      // An unrelated repository at the same location is not an openable worktree.
+      await git(linked, 'init', '-b', 'feature');
+    }
+    await fs.writeFile(path.join(root, 'new.txt'), 'retain current workspace');
+    const before = await client.getWorktrees(), registration = before.find(tree => tree.branch === 'feature')!;
+    if (status === 'prunable') expect(registration.prunable).toBeDefined();
+    else expect(registration).toMatchObject({ locked: 'removable drive' });
+    const error = await client.stashAndCheckout('feature', false).catch(error => error);
+    expect(error).toBeInstanceOf(CheckoutError);
+    expect(error).toMatchObject({ code: 'worktree-occupied', targetBranch: 'feature', occupiedWorktree: { path: registration.path, status } });
+    if (status === 'prunable') expect(error.occupiedWorktree.prunable).toBe(registration.prunable);
+    else expect(error.occupiedWorktree.locked).toBe('removable drive');
+    expect(error.worktreePath).toBeUndefined(); expect(error.stashHash).toBeUndefined();
+    expect(error.details).toContain('Review the registration in Worktrees');
+    const branch = (await client.snapshot(5)).branches.find(branch => branch.name === 'feature')!;
+    expect(branch.occupiedWorktree).toEqual(error.occupiedWorktree); expect(branch.worktreePath).toBeUndefined();
+    expect(await client.getWorktrees()).toEqual(before);
+    expect(await git(root, 'branch', '--show-current')).toBe('main'); expect(await client.workflows.stashes()).toEqual([]);
+    expect(await fs.readFile(path.join(root, 'new.txt'), 'utf8')).toBe('retain current workspace');
+    expect(await fs.readFile(path.join(moved, 'keep.txt'), 'utf8')).toBe('retain original worktree');
+  });
+
+  it.each(['primary', 'duplicate linked'] as const)('does not mistake a registration redirected to the current %s checkout for the current worktree', async source => {
+    const { root, parent } = await repository(), linked = path.join(parent, 'registered');
+    await git(root, 'worktree', 'add', '-b', 'feature', linked);
+    const current = source === 'primary' ? root : path.join(parent, 'also feature');
+    if (source === 'duplicate linked') await git(root, 'worktree', 'add', '--force', current, 'feature');
+    await git(root, 'worktree', 'lock', linked);
+    await fs.rename(linked, path.join(parent, 'moved'));
+    await fs.symlink(current, linked, 'junction');
+    await fs.writeFile(path.join(current, 'new.txt'), 'retain changes');
+    const client = new GitClient(current);
+    await expect(client.stashAndCheckout('feature', false)).rejects.toMatchObject({
+      code: 'worktree-occupied', targetBranch: 'feature', occupiedWorktree: { status: 'unavailable', locked: '' }
+    });
+    expect(await client.workflows.stashes()).toEqual([]);
+    expect(await fs.readFile(path.join(current, 'new.txt'), 'utf8')).toBe('retain changes');
   });
 
   it('checks the local branch backing a remote checkout before touching changes', async () => {
@@ -53,15 +116,26 @@ describe('checkout and linked worktree recovery', { timeout: 15000 }, () => {
     expect(await client.workflows.stashes()).toEqual([]); expect(await fs.readFile(path.join(root, 'new.txt'), 'utf8')).toBe('keep');
   });
 
-  it('retains an exact stash identity when another process occupies the branch after preflight', async () => {
+  it.each(['live', 'missing'] as const)('retains an exact stash identity when another process registers a %s worktree after preflight', async status => {
     const { root, parent, client } = await repository(); await git(root, 'branch', 'feature');
     await fs.writeFile(path.join(root, 'new.txt'), 'recover me');
-    const save = client.workflows.saveStash.bind(client.workflows);
+    const save = client.workflows.saveStash.bind(client.workflows), linked = path.join(parent, 'racing worktree');
     vi.spyOn(client.workflows, 'saveStash').mockImplementation(async message => {
-      const hash = await save(message); await git(root, 'worktree', 'add', path.join(parent, 'racing worktree'), 'feature'); return hash;
+      const hash = await save(message);
+      await git(root, 'worktree', 'add', linked, 'feature');
+      if (status === 'missing') {
+        await git(root, 'worktree', 'lock', '--reason', 'racing lock', linked);
+        await fs.rename(linked, path.join(parent, 'offline'));
+      }
+      return hash;
     });
     const error = await client.stashAndCheckout('feature', false).catch(error => error);
-    expect(error).toBeInstanceOf(CheckoutError); expect(error.code).toBe('worktree-occupied');
+    expect(error).toBeInstanceOf(CheckoutError);
+    expect(error).toMatchObject({ code: 'worktree-occupied', targetBranch: 'feature', occupiedWorktree: { status } });
+    if (status === 'missing') {
+      expect(error.worktreePath).toBeUndefined(); expect(error.occupiedWorktree.locked).toBe('racing lock');
+    } else expect(await fs.realpath(error.worktreePath)).toBe(await fs.realpath(linked));
+    expect(error.details).toContain('git switch feature');
     expect(error.stashHash).toBe((await client.workflows.stashes())[0]?.hash); expect(error.actualBranch).toBe('main');
     expect((await client.workflows.stashDetails(error.stashHash)).files.map(file => file.path)).toContain('new.txt');
     await client.workflows.applyStash(error.stashHash);

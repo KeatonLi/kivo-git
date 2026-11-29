@@ -12,6 +12,7 @@ vi.mock('vscode', () => ({
 import * as vscode from 'vscode';
 import { IdeaGitViewProvider } from '../src/IdeaGitViewProvider';
 import { CheckoutError } from '../src/git/checkout';
+import { SyncError } from '../src/git/syncRecovery';
 
 const roots: string[] = [];
 beforeEach(() => vi.clearAllMocks());
@@ -93,6 +94,29 @@ describe('operation failure visibility and recovery', () => {
     expect(vscode.env.clipboard.writeText).toHaveBeenCalledWith(expect.stringContaining('Problem'));
     await provider.recoverOperation(client, 'history', { root, id: 5, action: 'dismiss' });
     expect(provider.operationFailures.has(root)).toBe(false);
+  });
+  it('does not report a fetch failure when only branch integration was refused', async () => {
+    const { provider, root } = harness();
+    provider.setSyncState = vi.fn().mockResolvedValue(undefined);
+    const issue = new SyncError('diverged', 'Branches diverged', { operation: 'pull', phase: 'integration', branch: 'topic', strategy: 'ff-only', fetched: true });
+    expect(await provider.operation('pull', 'Pull', async () => { throw issue; }, 'Pulled')).toBe(false);
+    expect(provider.setSyncState).toHaveBeenCalledExactlyOnceWith('idle', expect.any(Number));
+    expect(provider.operationFailures.get(root)).toMatchObject({ sync: { fetched: true, phase: 'integration' } });
+  });
+  it('revalidates the branch and path before opening an exact delivery recovery', async () => {
+    const { provider, root, client } = harness();
+    const path = '/repo/linked';
+    const issue = new CheckoutError('worktree-occupied', 'Topic is open elsewhere');
+    issue.targetBranch = 'topic';
+    issue.occupiedWorktree = { path, status: 'live' };
+    provider.worktreeReview = { open: vi.fn() };
+    Object.assign(client, { getOccupiedWorktree: vi.fn().mockResolvedValue({ path, status: 'live' }) });
+    await provider.recordOperationFailure(issue, root, 'checkout', 8);
+    await provider.recoverOperation(client, 'history', { root, id: 8, action: 'reviewWorktree' });
+    expect(provider.worktreeReview.open).toHaveBeenCalledExactlyOnceWith(root, { path, branch: 'topic' });
+    Object.assign(client, { getOccupiedWorktree: vi.fn().mockResolvedValue({ path: '/repo/new-place', status: 'live' }) });
+    await expect(provider.recoverOperation(client, 'history', { root, id: 8, action: 'reviewWorktree' })).rejects.toThrow('changed');
+    expect(provider.worktreeReview.open).toHaveBeenCalledOnce();
   });
   it('revalidates registered worktrees before opening a new window', async () => {
     const { provider, client } = harness(); const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'kivo-open-worktree-')); roots.push(dir);

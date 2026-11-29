@@ -2,7 +2,8 @@ import * as vscode from 'vscode';
 import path from 'node:path';
 import { promises as fs } from 'node:fs';
 import { operationFailure, type OperationFailure, type RecoveryAction } from './operationFeedback';
-import { sameWorktreePath } from './git/checkout';
+import { CheckoutError, sameWorktreePath } from './git/checkout';
+import { SyncError } from './git/syncRecovery';
 import { FileIconThemeResolver, type WebviewFileIcon } from './FileIconThemeResolver';
 import { GitClient } from './git/GitClient';
 import type { CherryPickPreview, CommitDetails, PullStrategy, RepositorySnapshot, WorkflowFile, WorktreeSummary } from './git/types';
@@ -29,7 +30,7 @@ type WebviewMessage = WorktreeReviewMessage
   | { type: 'openFolder' | 'cloneRepository' | 'initializeRepository' }
   | { type: 'setHistoryRef'; branch: string }
   | { type: 'searchHistory'; requestId: number; filters: { query?: string; author?: string; age?: string; path?: string; ref?: string }; limit: number }
-  | { type: 'pull'; strategy: PullStrategy }
+  | { type: 'pull'; root: string; branch: string; strategy: PullStrategy }
   | { type: 'respondPushReview'; id: number; root: string; choice: 'push' | 'cancel' | 'fetch' }
   | { type: 'pushCommitDetails'; id: number; root: string; hash: string; requestId: number }
   | { type: 'openPushCommitDiff'; id: number; root: string; hash: string; path: string }
@@ -51,12 +52,13 @@ type WebviewMessage = WorktreeReviewMessage
   | { type: 'openCommitDiff'; hash: string; path: string; originalPath?: string; kind?: string }
   | { type: 'commit' | 'commitAndPush'; root: string; branch: string; head?: string; message: string; paths: string[] }
   | { type: 'reuseCommitMessage'; draft: string }
-  | { type: 'configureGitIdentity' | 'configureUpstream' }
+  | { type: 'configureGitIdentity' }
+  | { type: 'configureUpstream'; root?: string; branch?: string }
   | { type: 'chooseRepository' }
   | { type: 'checkout'; root: string; branch: string; remote: boolean }
   | { type: 'createBranch'; root: string; startPoint: string }
   | { type: 'mergeBranch'; branch: string }
-  | { type: 'updateBranch'; branch: string }
+  | { type: 'updateBranch'; root: string; branch: string }
   | { type: 'pushBranch'; branch: string }
   | { type: 'renameBranch'; branch: string }
   | { type: 'deleteBranch'; branch: string; remote: boolean }
@@ -692,8 +694,14 @@ export class IdeaGitViewProvider implements vscode.WebviewViewProvider, vscode.T
           return;
         case 'openWorktree': {
           if (message.root !== client.workspaceRoot) return;
-          const tree = (await client.getWorktrees()).find(tree => tree.branch === message.branch);
-          if (!tree) throw new Error('This worktree is no longer registered. Refresh and try again.');
+          const tree = await client.getOccupiedWorktree(message.branch);
+          if (!tree || tree.status !== 'live') {
+            const error = new CheckoutError('worktree-occupied', tree ? 'This branch’s worktree cannot be opened.' : 'Worktree assignment changed. Refresh before opening it.');
+            error.occupiedWorktree = tree;
+            error.targetBranch = message.branch;
+            await this.recordOperationFailure(error, client.workspaceRoot, 'checkout', ++this.operationId);
+            return;
+          }
           await this.openRegisteredWorktree(client, tree.path);
           return;
         }
@@ -1003,20 +1011,10 @@ export class IdeaGitViewProvider implements vscode.WebviewViewProvider, vscode.T
         case 'configureGitIdentity':
           await this.configureGitIdentity(client);
           return;
-        case 'configureUpstream': {
-          const remoteBranches = (this.lastSnapshot?.branches || []).filter((branch) => branch.remote);
-          if (!remoteBranches.length) {
-            void vscode.window.showInformationMessage('No remote branches found. Add a remote or Fetch, then try again.');
-            return;
-          }
-          const current = this.lastSnapshot?.branch || '';
-          const choice = await vscode.window.showQuickPick(remoteBranches.map((branch) => ({
-            label: branch.name,
-            description: branch.name.endsWith(`/${current}`) ? 'Same branch name' : undefined
-          })), { title: `Track a remote branch from ${current}`, placeHolder: 'Choose the remote branch to pull from and push to' });
-          if (choice) await this.operation('branch', 'Setting tracking branch…', () => client.setUpstream(choice.label), `Tracking ${choice.label}`);
+        case 'configureUpstream':
+          if (message.root !== undefined && message.root !== client.workspaceRoot) return;
+          await this.configureTrackingBranch(client, message.branch ?? this.lastSnapshot?.branch);
           return;
-        }
         case 'checkout':
           await this.checkoutWithReview(client, surface, message.branch, message.remote);
           return;
@@ -1027,7 +1025,8 @@ export class IdeaGitViewProvider implements vscode.WebviewViewProvider, vscode.T
           await this.mergeBranch(client, message.branch);
           return;
         case 'updateBranch':
-          await this.operation('branch', `Updating ${message.branch}…`, () => client.updateLocalBranch(message.branch), `${message.branch} updated from its remote`);
+          if (message.root !== client.workspaceRoot) return;
+          await this.operation('branch', `Updating ${message.branch}…`, () => client.updateLocalBranch(message.branch), `${message.branch} checked against its remote`);
           return;
         case 'pushBranch':
           await this.pushWithPreview(client, surface, false, message.branch);
@@ -1078,7 +1077,8 @@ export class IdeaGitViewProvider implements vscode.WebviewViewProvider, vscode.T
           await this.operation('fetch', 'Fetching…', () => client.fetch(), 'Fetch complete');
           return;
         case 'pull':
-          await this.operation('pull', `Pulling with ${message.strategy === 'ff-only' ? 'fast-forward only' : message.strategy}…`, () => client.pull(message.strategy), 'Repository updated');
+          if (message.root !== client.workspaceRoot || typeof message.branch !== 'string') return;
+          await this.operation('pull', `Pulling ${message.branch} (${message.strategy === 'ff-only' ? 'fast-forward only' : message.strategy})…`, () => client.pull(message.strategy, message.branch), 'Pull complete');
           return;
         case 'push':
           await this.pushWithPreview(client, surface);
@@ -1614,6 +1614,23 @@ export class IdeaGitViewProvider implements vscode.WebviewViewProvider, vscode.T
     await vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(tree.path), true);
   }
 
+  private async configureTrackingBranch(client: GitClient, branch?: string): Promise<void> {
+    if (!branch || branch === '(detached)' || branch === 'Detached HEAD' || this.operationRunning) return;
+    const branches = await client.getBranches();
+    if (this.selectedWorkspace()?.uri.fsPath !== client.workspaceRoot || !branches.some(item => !item.remote && item.name === branch)) return;
+    const remoteBranches = branches.filter(item => item.remote);
+    if (!remoteBranches.length) {
+      void vscode.window.showInformationMessage('No remote branches found. Add a remote or Fetch, then try again.');
+      return;
+    }
+    const choice = await vscode.window.showQuickPick(remoteBranches.map(item => ({ label: item.name,
+      description: item.name.endsWith(`/${branch}`) ? 'Same branch name' : undefined })),
+    { title: `Set upstream for ${branch}`, placeHolder: 'Choose a remote branch; this does not switch branches or pull' });
+    if (choice && this.selectedWorkspace()?.uri.fsPath === client.workspaceRoot && !this.operationRunning) {
+      await this.operation('branch', `Setting upstream for ${branch}…`, () => client.setUpstream(choice.label, branch), `${branch} tracks ${choice.label}`);
+    }
+  }
+
   private async recoverOperation(client: GitClient, surface: KivoSurface, message: Extract<WebviewMessage, { type: 'operationRecovery' }>): Promise<void> {
     if (message.root !== client.workspaceRoot) return;
     const failure = this.operationFailures.get(message.root);
@@ -1625,11 +1642,33 @@ export class IdeaGitViewProvider implements vscode.WebviewViewProvider, vscode.T
     }
     if (!failure.actions.includes(message.action)) return;
     if (message.action === 'details') this.operationOutput?.show(true);
-    if (message.action === 'copy') await vscode.env.clipboard.writeText(`${failure.title}\nWorking directory: ${failure.root}\n${failure.details}${failure.stashHash ? `\nSaved stash: ${failure.stashHash}` : ''}`);
+    if (message.action === 'copy') await vscode.env.clipboard.writeText(`${failure.title}\nWorking directory: ${failure.root}\n${failure.details}${failure.worktreePath ? `\nWorktree: ${failure.worktreePath}` : ''}${failure.stashHash ? `\nSaved stash: ${failure.stashHash}` : ''}`);
     if (message.action === 'refresh') await this.refresh(true);
     if (message.action === 'changes') await this.showChanges();
-    if (message.action === 'openWorktree' && failure.worktreePath) await this.openRegisteredWorktree(client, failure.worktreePath);
     if (message.action === 'stashes' && failure.stashHash) await this.postToView(surface, { type: 'openSavedStash', root: failure.root, hash: failure.stashHash });
+    if (this.operationRunning || this.selectedWorkspace()?.uri.fsPath !== client.workspaceRoot) return;
+    if (message.action === 'retryFetch') await this.operation('fetch', 'Fetching remote refs…', () => client.fetch(), 'Fetch complete');
+    if (message.action === 'setUpstream') await this.configureTrackingBranch(client, failure.targetBranch);
+    if (message.action === 'viewBranch' && failure.targetBranch) {
+      const branch = failure.targetBranch;
+      if (!(await client.getBranches()).some(item => !item.remote && item.name === branch) || this.selectedWorkspace()?.uri.fsPath !== client.workspaceRoot) return;
+      this.pendingHistoryPathFilter = undefined;
+      this.pendingHistoryCommitHash = undefined;
+      this.pendingHistoryBranchFilter = branch;
+      await this.showLog();
+      await this.deliverPendingNavigation('history');
+    }
+    if ((message.action === 'openWorktree' || message.action === 'reviewWorktree') && failure.worktreePath) {
+      if (failure.targetBranch) {
+        const tree = await client.getOccupiedWorktree(failure.targetBranch);
+        if (this.selectedWorkspace()?.uri.fsPath !== client.workspaceRoot || this.operationFailures.get(message.root) !== failure) return;
+        if (!tree || !sameWorktreePath(tree.path, failure.worktreePath) || (message.action === 'openWorktree' && tree.status !== 'live')) {
+          throw new Error('The worktree or branch changed. Refresh before trying again.');
+        }
+      }
+      if (message.action === 'openWorktree') await this.openRegisteredWorktree(client, failure.worktreePath);
+      else if (failure.targetBranch) await this.worktreeReview.open(message.root, { path: failure.worktreePath, branch: failure.targetBranch });
+    }
   }
 
   private async operation(kind: OperationKind, label: string, action: () => Promise<void | string>, success: string, clearsCommit = false, feedbackSurface?: KivoSurface, context?: CommitPushContext): Promise<boolean> {
@@ -1656,7 +1695,10 @@ export class IdeaGitViewProvider implements vscode.WebviewViewProvider, vscode.T
       return true;
     } catch (error) {
       this.coordinator.reset();
-      if (kind === 'fetch' || kind === 'pull' || kind === 'push') await this.setSyncState('error', undefined, this.errorText(error));
+      if (error instanceof SyncError) {
+        if (error.fetched) await this.setSyncState('idle', Date.now());
+        else if (error.phase === 'fetch') await this.setSyncState('error', undefined, this.errorText(error));
+      } else if (kind === 'fetch' || kind === 'pull' || kind === 'push') await this.setSyncState('error', undefined, this.errorText(error));
       if (root) await this.recordOperationFailure(error, root, kind, id);
       await this.postToReadyViews({ ...event, phase: 'error', message: this.errorText(error) });
       return false;

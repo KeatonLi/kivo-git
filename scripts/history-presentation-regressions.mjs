@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { mkdir } from 'node:fs/promises';
+import path from 'node:path';
 
 // A synthetic octopus merge with 12 live lanes, interior commits, and a branch
 // ending under a populated fan. Inject the same snapshot the webview consumes;
@@ -327,13 +329,116 @@ async function verifyFilterDisclosure(page, openSurface) {
   assert.equal(await panel.evaluate(element => element.scrollHeight > element.clientHeight), true, 'Clipped controls remain scrollable.');
 }
 
+async function verifyHistoryDensity(page, openSurface) {
+  const { head } = await openDenseHistory(page, openSurface);
+  await page.setViewportSize({ width: 1080, height: 480 });
+  const branch = 'feature/20261125-keaton';
+  const worktree = '/workspace/integration-linked';
+  const subject = 'fix: Keep the entire original History subject readable when inspecting long integration branches in a linked worktree';
+  const explanation = '  Preserve intentional indentation.\n\nShow the complete commit explanation.';
+  const localNames = ['main', ...Array.from({ length: 16 }, (_, index) =>
+    `feature/release/${20261108 + index}-reconciliation-${index + 1}`)];
+  await page.evaluate(({ branch, worktree, subject, explanation, head, localNames }) => {
+    fixture.branch = branch;
+    fixture.upstream = undefined;
+    fixture.branches = [
+      { name: branch, current: true, remote: false, oid: head, worktreePath: worktree },
+      ...localNames.map((name, index) => ({ name, current: false, remote: false, oid: fixture.commits[1].hash,
+        ...(index === 1 ? { upstream: `origin/${name}`, behind: 2, ahead: 1 } : {}),
+        ...(index === 2 ? { upstream: `origin/${name}`, upstreamGone: true, worktreePath: `${worktree}-sibling` } : {}) }))
+    ];
+    fixture.commits[0] = { ...fixture.commits[0], subject, body: `${subject}\n\n${explanation}`,
+      paths: ['src/integration/LinkedWorktreeConfiguration.ts', 'docs/ReleaseIntegrationNotes.md'],
+      refs: [{ name: branch, kind: 'local', current: true }] };
+    emit({ type: 'snapshot', payload: fixture });
+  }, { branch, worktree, subject, explanation, head, localNames });
+  await page.locator(`[data-commit="${head}"]`).click();
+  const details = page.locator('#kivo-log-details');
+  const title = details.locator('.commit-detail-head strong');
+  const body = details.locator('.commit-body');
+  await details.locator('[data-commit-file="src/integration/LinkedWorktreeConfiguration.ts"]').waitFor();
+  assert.equal(await title.textContent(), subject);
+  assert.equal(await title.getAttribute('title'), subject);
+  assert.equal(await body.textContent(), explanation, 'Remove only the repeated subject line and its separator from a raw %B message.');
+  if (process.env.KIVO_CAPTURE_DIR) {
+    await mkdir(process.env.KIVO_CAPTURE_DIR, { recursive: true });
+    await details.locator('[data-commit-detail-splitter]').press('Shift+ArrowDown');
+    await details.locator('[data-commit-detail-splitter]').press('Shift+ArrowDown');
+    await page.locator('#graph-search').focus();
+    await page.mouse.move(2, 2);
+    await page.screenshot({ path: path.join(process.env.KIVO_CAPTURE_DIR, 'history-worktree-density.png'), animations: 'disabled' });
+  }
+  for (const [raw, expected] of [
+    [`${subject}\r\n \t\r\n${explanation.replaceAll('\n', '\r\n')}`, explanation],
+    [subject, ''],
+    [`${subject} with a distinct first line\n\n${explanation}`, `${subject} with a distinct first line\n\n${explanation}`],
+    [`Commit summary appears later:\n${subject}`, `Commit summary appears later:\n${subject}`]
+  ]) {
+    await page.evaluate(raw => {
+      emit({ type: 'commitDetails', payload: { ...fixture.commits[0], body: raw,
+        files: fixture.commits[0].paths.map(path => ({ path, status: 'M' })) } });
+    }, raw);
+    if (expected) assert.equal(await body.textContent(), expected);
+    else assert.equal(await body.count(), 0, 'A subject-only message does not create an empty body section.');
+  }
+
+  await page.setViewportSize({ width: 760, height: 480 });
+  const splitter = page.locator('[data-log-splitter]');
+  const current = page.locator('.log-branch-row.current');
+  await splitter.press('Home');
+  assert.equal(await current.locator('.checkout-branch-label').textContent(), branch);
+  assert.equal(await current.getAttribute('title'), `Show ${branch} history · Right-click for branch actions`);
+  assert.equal(await current.locator('.log-branch-head').textContent(), 'HEAD');
+  assert.equal(await current.locator('.branch-publish-status').textContent(), 'No upstream');
+  assert.equal(await current.locator('.worktree-badge').getAttribute('title'), worktree);
+  assert.equal(await page.locator('[data-branch-group-section="local"] [data-log-branch]').count(), 17);
+  assert.equal(await current.evaluate(row => {
+    const label = row.querySelector('.checkout-branch-label');
+    const tail = label.querySelector('.log-branch-tail');
+    const badge = row.querySelector('.log-branch-status');
+    return tail.getBoundingClientRect().height <= parseFloat(getComputedStyle(tail).lineHeight) + 1 &&
+      label.getBoundingClientRect().bottom <= badge.getBoundingClientRect().top + 1 &&
+      row.scrollWidth <= row.clientWidth + 1;
+  }), true, 'At minimum branch width, the complete tail fits on one line above visible, non-clipping badges.');
+  const short = page.locator(`[data-log-branch="${localNames[0]}"]`);
+  assert.equal(await short.evaluate(row => Math.abs(row.querySelector('.checkout-branch-label').getBoundingClientRect().top -
+    row.querySelector('.log-branch-status').getBoundingClientRect().top) <= 4), true,
+  'When a name and its status fit together, keep the row compact.');
+  const tracked = page.locator(`[data-log-branch="${localNames[1]}"]`);
+  assert.equal(await tracked.locator('.checkout-branch-label').textContent(), localNames[1], 'The full ref remains in the accessible row text.');
+  assert.ok(await tracked.locator('.checkout-branch-label').evaluate(label => label.getBoundingClientRect().height <= parseFloat(getComputedStyle(label).lineHeight) + 1), 'A long path stays on one line in the branch list.');
+  assert.match(await tracked.locator('.branch-sync-indicator').getAttribute('title'), /2 incoming, 1 outgoing/);
+  const gone = page.locator(`[data-log-branch="${localNames[2]}"]`);
+  assert.equal(await gone.locator('.branch-publish-status').textContent(), 'Remote missing');
+  assert.equal(await gone.locator('.worktree-badge').getAttribute('title'), `${worktree}-sibling`);
+
+  await splitter.press('End');
+  const search = page.locator('#graph-search');
+  const ref = page.locator('.history-ref-select');
+  const trigger = page.getByRole('button', { name: 'Advanced filters' });
+  const [searchBox, refBox, triggerBox] = await Promise.all([search.boundingBox(), ref.boundingBox(), trigger.boundingBox()]);
+  assert.ok(Math.abs(searchBox.y + searchBox.height / 2 - (refBox.y + refBox.height / 2)) <= 1 &&
+    Math.abs(searchBox.y + searchBox.height / 2 - (triggerBox.y + triggerBox.height / 2)) <= 1,
+  'Search, ref, and Filters stay on one line in the resized 760px History layout.');
+  assert.equal(await search.evaluate(input => {
+    const style = getComputedStyle(input);
+    const ctx = document.createElement('canvas').getContext('2d');
+    ctx.font = `${style.fontSize} ${style.fontFamily}`;
+    return input.clientWidth >= ctx.measureText(input.placeholder).width + 2;
+  }), true, 'The actual placeholder fits in the remaining search width.');
+  await short.press('Enter');
+  assert.equal(await page.evaluate(() => window.__vscodeMessages.filter(message => message.type === 'setHistoryRef').at(-1)?.branch), localNames[0],
+    'Keyboard browsing still sends the exact full ref.');
+}
+
 export async function verifyHistoryPresentation(page, openSurface) {
   const viewport = page.viewportSize();
   await page.emulateMedia({ reducedMotion: 'reduce' });
   try {
     await verifyFilterDisclosure(page, openSurface);
     await verifyGraphAndDetails(page, openSurface);
-    console.log('History presentation passed: dense topology, lane hierarchy, row actions, details order, and filter disclosure.');
+    await verifyHistoryDensity(page, openSurface);
+    console.log('History presentation passed: dense topology, lane hierarchy, row actions, branch and search fit, and exact commit details.');
   } finally {
     await page.emulateMedia({ reducedMotion: null });
     await page.setViewportSize(viewport);

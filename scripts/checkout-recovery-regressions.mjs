@@ -163,6 +163,40 @@ export async function verifyCheckoutRecovery(page, openSurface) {
   await page.evaluate(() => emit({ type: 'openSavedStash', root: fixture.root, hash: 'a'.repeat(40) }));
   await page.locator('.workflow-dialog').waitFor();
   assert.ok(await page.evaluate(() => window.__vscodeMessages.some(message => message.type === 'workflowRequest' && message.kind === 'stashDetails' && message.hash === 'a'.repeat(40))));
+  await page.setViewportSize({ width: 1080, height: 610 });
+  await openSurface('surface=history');
+  const emitFailure = failure => page.evaluate(failure => emit({ type: 'operationFailure', id: failure.id, root: fixture.root, failure: { ...failure, root: fixture.root } }), failure);
+  await emitFailure({ id: 50, kind: 'pull', title: 'Local and upstream have diverged.', targetBranch: 'topic', upstream: 'origin/topic',
+    explanation: 'The local branch was not fast-forwarded. Review its history first.', details: 'git merge --ff-only',
+    sync: { code: 'diverged', phase: 'integration', fetched: true, ahead: 2, behind: 3 }, actions: ['viewBranch', 'details', 'copy', 'refresh'] });
+  await card.getByText('Fetch completed', { exact: true }).waitFor();
+  assert.match(await card.textContent(), /2 ahead · 3 behind/);
+  assert.equal(await card.locator('[data-operation-recovery="retryFetch"]').count(), 0, 'A successful fetch must not be presented as a failed transport.');
+  await capture('pull-fetched-but-diverged');
+  await card.getByRole('button', { name: 'View branch history' }).click();
+  assert.ok(await page.evaluate(() => window.__vscodeMessages.some(message => message.type === 'operationRecovery' && message.id === 50 && message.action === 'viewBranch')));
+  await emitFailure({ id: 51, kind: 'branch', title: 'topic is already open in another worktree.', targetBranch: 'topic',
+    worktreePath: '/projects/other worktree', explanation: 'Open the other worktree to update, or review delivery here.', details: 'Worktree occupied.', actions: ['openWorktree', 'reviewWorktree', 'details', 'copy', 'refresh'] });
+  await card.getByRole('button', { name: 'Review delivery' }).click();
+  assert.ok(await page.evaluate(() => window.__vscodeMessages.some(message => message.type === 'operationRecovery' && message.id === 51 && message.action === 'reviewWorktree')));
+  await page.evaluate(() => emit({ type: 'worktreeReviewShown', root: fixture.root, entryId: 'target', entryVersion: 3 }));
+  await page.waitForFunction(() => window.__vscodeMessages.some(message => message.type === 'worktreeReviewList'));
+  await page.evaluate(() => {
+    const list = window.__vscodeMessages.findLast(message => message.type === 'worktreeReviewList');
+    emit({ type: 'worktreeReviewListResult', root: fixture.root, requestId: list.requestId, entries: [
+      { id: 'different', version: 2, path: '/projects/unrelated', branch: 'another', kind: 'discovered' },
+      { id: 'target', version: 3, path: '/projects/other worktree', branch: 'topic', kind: 'discovered' }
+    ] });
+  });
+  await page.waitForFunction(() => window.__vscodeMessages.some(message => message.type === 'worktreeReviewDetails' && message.id === 'target' && message.version === 3));
+  await page.evaluate(() => {
+    const request = window.__vscodeMessages.findLast(message => message.type === 'worktreeReviewDetails');
+    emit({ type: 'worktreeReviewDetailsResult', root: fixture.root, id: request.id, version: request.version, requestId: request.requestId,
+      payload: { commits: [], hasMore: false, mode: 'recent', targets: [], changes: [] } });
+  });
+  assert.equal(await page.locator('#worktree-review-delivery-tab').getAttribute('aria-pressed'), 'true');
+  assert.equal(await page.evaluate(() => window.__vscodeMessages.some(message => message.type === 'checkout' || message.type === 'worktreeReviewDelivery')), false,
+    'Review opens the exact worktree without checkout or guessing a comparison target.');
   await page.setViewportSize(viewport);
-  console.log('Checkout recovery: persistence, action routing, stale replies, worktree opening, keyboard/narrow panel, exact stash recovery passed.');
+  console.log('Checkout and sync recovery passed: staged diagnostics, scoped actions, exact worktree review, and keyboard/narrow layout.');
 }

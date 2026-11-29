@@ -576,7 +576,7 @@ body.commit-panel-resizing .commit-panel-splitter::after { top: 1px; height: 3px
 
 /* Commit sidebar --------------------------------------------------------- */
 body[data-surface="changes"] .content { background: var(--vscode-sideBar-background, var(--surface-base)); }
-.parity-mode .commit-repository-header { flex: 0 0 34px; min-width: 0; display: flex; padding: 4px 10px; }
+.parity-mode .commit-repository-header { flex: 0 0 auto; min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 1px 6px; padding: 5px 10px 3px; }
 .parity-mode .commit-repository-label { width: 100%; min-width: 0; display: flex; align-items: center; gap: 7px; padding: 0 4px; border-radius: 3px; background: transparent; color: var(--vscode-foreground); text-align: left; font: 600 12px var(--vscode-font-family); }
 .parity-mode .commit-repository-label > .codicon-repo { flex: 0 0 14px; color: var(--vscode-textLink-foreground, var(--accent)); font-size: 14px; }
 .parity-mode .commit-repository-name { min-width: 0; flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -983,8 +983,31 @@ body[data-surface="history"] .content { min-width: 0; background: var(--vscode-p
 .parity-mode .log-branch-search input { font-size: 12px; }
 .parity-mode .log-branch-group-title { font-size: 12px; }
 .parity-mode .log-branch-group-title > small { font-size: 10px; }
-.parity-mode .log-branch-row > .checkout-branch-label { font-size: inherit; line-height: 1.3; white-space: normal; overflow-wrap: anywhere; }
-.parity-mode .log-branch-row > small { flex: none; white-space: nowrap; }
+/* Let the branch use the full row before putting badges beside it. */
+.parity-mode .log-branch-row { min-height: 25px; }
+.parity-mode .log-branch-row > .codicon { align-self: flex-start; margin-top: 2px; }
+.parity-mode .log-branch-row > .log-branch-copy {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 2px 6px;
+  overflow: visible;
+  white-space: normal;
+}
+.log-branch-copy > .checkout-branch-label { flex: 1 1 auto; }
+.parity-mode .log-branch-pane .checkout-branch-label { min-width: 0; line-height: 1.3; overflow-wrap: anywhere; }
+.log-branch-prefix { opacity: .8; }
+.log-branch-tail { display: inline-block; max-width: 100%; vertical-align: top; }
+.log-branch-row.current .log-branch-tail { font-weight: 600; }
+.parity-mode .log-branch-row:not(.current) .checkout-branch-label { display: flex; align-items: start; min-width: 0; white-space: nowrap; }
+.log-branch-row:not(.current) .log-branch-prefix wbr { display: none; }
+.log-branch-row:not(.current) :is(.log-branch-prefix, .log-branch-tail) { min-width: 0; overflow: hidden; text-overflow: ellipsis; overflow-wrap: normal; word-break: normal; }
+.log-branch-row:not(.current) .log-branch-prefix { flex: 0 16 auto; }
+.log-branch-row:not(.current) .log-branch-tail { flex: 0 1 auto; }
+.log-branch-status { display: inline-flex; align-items: center; flex-wrap: wrap; max-width: 100%; gap: 2px 4px; line-height: 1.2; }
+.parity-mode .log-branch-row .log-branch-status > small { margin: 0; white-space: nowrap; }
+.parity-mode .log-branch-row .log-branch-head { padding: 1px 4px; border-radius: 3px; color: var(--vscode-badge-foreground, var(--vscode-foreground)); background: var(--vscode-badge-background, var(--surface-soft)); font-weight: 600; }
+.parity-mode .log-branch-row.selected :is(.branch-publish-status, .worktree-badge) { color: inherit; }
 .parity-mode .log-filter-bar .graph-search input { font-size: 12px; }
 .parity-mode .log-column-header { height: 30px; font-size: 10px; letter-spacing: .3px; }
 .parity-mode .log-author,
@@ -1025,12 +1048,12 @@ body[data-surface="history"] .content { min-width: 0; background: var(--vscode-p
   outline-offset: -1px;
   box-shadow: none;
 }
-.log-filter-bar .graph-search { flex: 1 1 72px; min-width: 0; margin-left: 0; }
+.log-filter-bar .graph-search { flex: 1 1 140px; min-width: 0; margin-left: 0; }
 .log-filter-bar .graph-search input { width: 0; padding: 0; }
 .history-ref-select {
-  flex: 0 1 clamp(76px, 24cqi, 148px);
+  flex: 0 1 clamp(76px, 21cqi, 140px);
   min-width: min(76px, 100%);
-  max-width: min(100%, 148px);
+  max-width: min(100%, 140px);
   padding: 0 5px;
   background: var(--vscode-dropdown-background, var(--vscode-input-background, var(--surface-base)));
   color: var(--vscode-dropdown-foreground, var(--vscode-input-foreground, var(--vscode-foreground)));
@@ -1052,9 +1075,12 @@ body[data-surface="history"] .content { min-width: 0; background: var(--vscode-p
 @container history-toolbar (max-width: 410px) {
   /* Keep the live status accessible without taking width from the controls. */
   .log-filter-bar .log-result-count { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); }
-  .history-ref-select { flex-basis: clamp(76px, 24cqi, 108px); }
+  .history-ref-select { flex-basis: clamp(76px, 22cqi, 92px); }
 }
-@container history-toolbar (max-width: 292px) {
+@container history-toolbar (max-width: 360px) {
+  .history-filters-trigger > .codicon:last-child { display: none; }
+}
+@container history-toolbar (max-width: 296px) {
   .log-filter-bar .graph-search { flex-basis: 100%; }
   .history-ref-select { flex: 1 1 76px; }
 }
@@ -1450,9 +1476,10 @@ body.commit-panel-resizing .commit-panel-splitter::before { opacity: 1; backgrou
 .parity-mode .commit-selection-status button { font-size: 10px; }
 .parity-mode .commit-selection-note { font-size: 10px; }
 .parity-mode .commit-repository-label { flex: 1; width: auto; }
-.commit-header-branch { flex: 0 1 55%; display: inline-flex; align-items: center; gap: 4px; min-width: 0; padding: 2px 4px; background: transparent; color: var(--vscode-descriptionForeground); font-size: 11px; cursor: pointer; }
-.commit-header-branch .codicon { color: var(--vscode-textLink-foreground, var(--accent)); }
-.commit-header-branch span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.commit-header-branch { grid-column: 1 / -1; display: flex; align-items: center; gap: 7px; min-width: 0; min-height: 26px; padding: 3px 5px; border-radius: 3px; background: var(--surface-soft); color: var(--vscode-foreground); font-size: 12px; font-weight: 500; text-align: start; cursor: pointer; }
+.commit-header-branch .codicon { flex: none; color: var(--vscode-textLink-foreground, var(--accent)); }
+.commit-header-branch .checkout-branch-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.commit-header-branch .commit-branch-chevron { color: var(--muted); font-size: 12px; }
 .commit-header-branch:hover { background: var(--vscode-toolbar-hoverBackground); }
 .commit-header-branch:focus-visible { outline: 1px solid var(--accent); }
 .parity-mode .commit-changes-tree { overscroll-behavior: contain; overflow-anchor: none; }
@@ -1461,6 +1488,15 @@ body.commit-panel-resizing .commit-panel-splitter::before { opacity: 1; backgrou
 .parity-mode .commit-empty-list > .codicon { font-size: 18px; color: var(--muted); }
 .parity-mode .commit-empty-list strong { color: var(--vscode-foreground); font-size: 12px; font-weight: 500; }
 .parity-mode .commit-empty-list span { font-size: 11px; }
+.parity-mode .commit-empty-list.is-clean { flex-direction: row; justify-content: flex-start; gap: 6px; padding: 8px 12px 10px; text-align: start; }
+.parity-mode .commit-empty-list.is-clean > .codicon { font-size: 13px; }
+.parity-mode .commit-empty-list.is-clean strong { color: var(--vscode-descriptionForeground, var(--muted)); font-size: 11px; font-weight: 400; }
+/* Fit the idle checklist and keep recent activity near the controls. Explicit
+   splitter sizes and short views still use the normal resizable layout. */
+@media (min-height: 560px) {
+  .parity-mode .changes-content:not(.recent-resized, .recent-collapsed) .commit-upper:has(.commit-empty-list.is-clean):not(:has(.conflict-state)) { flex: 0 1 auto; }
+  .parity-mode .changes-content:not(.recent-resized, .recent-collapsed) .commit-upper:has(.commit-empty-list.is-clean):not(:has(.conflict-state)) .commit-changes-tree { flex: 0 1 auto; }
+}
 .repository-loading { display: flex; flex-direction: column; padding: 14px 12px; height: 100%; gap: 18px; }
 .repository-loading-label { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 11px; }
 .skeleton-heading { height: 14px; width: 38%; background: var(--surface-soft); border-radius: 3px; }
@@ -1738,7 +1774,10 @@ body.commit-zone-resizing, body.commit-zone-resizing * { cursor: row-resize !imp
   white-space: nowrap;
   font-size: 11px;
 }
-.parity-mode .commit-repository-header .worktree-review-trigger { margin-left: auto; }
+.parity-mode .commit-repository-header .worktree-review-trigger { justify-self: end; gap: 4px; }
+.commit-worktree-count { color: var(--muted); font-variant-numeric: tabular-nums; }
+.commit-worktree-pending { border-radius: 3px; padding: 1px 4px; color: var(--vscode-textLink-foreground, var(--accent)); background: color-mix(in srgb, var(--accent) 12%, transparent); }
+@media (max-width: 260px) { .commit-worktree-label { display: none; } }
 .worktree-review-trigger > .codicon { color: var(--vscode-textLink-foreground, var(--accent)); font-size: 14px; }
 .worktree-review-overlay { z-index: 86; }
 .worktree-review-dialog { width: min(730px, 100%); }
@@ -1811,10 +1850,6 @@ body.commit-zone-resizing, body.commit-zone-resizing * { cursor: row-resize !imp
   .worktree-review-list { flex: 0 0 auto; max-height: min(33vh, 210px); border-right: 0; border-bottom: 1px solid var(--border-subtle); }
   .worktree-review-detail { flex: 0 0 auto; overflow: visible; }
 }
-@media (max-width: 236px) {
-  .parity-mode .commit-repository-header { flex: 0 0 auto; flex-wrap: wrap; }
-  .parity-mode .commit-repository-header .worktree-review-trigger { flex-basis: 100%; justify-content: flex-start; }
-}
 .conflict-state { flex: 0 0 auto; display: flex; flex-direction: column; min-height: 0; max-height: min(200px, 42vh); gap: 6px; padding: 8px 10px; border-bottom: 1px solid var(--border-subtle); background: color-mix(in srgb, var(--warning) 7%, transparent); font-size: 11px; }
 .conflict-state-heading { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
 .conflict-state-heading > .codicon { color: var(--warning); }
@@ -1876,8 +1911,9 @@ body.commit-zone-resizing, body.commit-zone-resizing * { cursor: row-resize !imp
 .graph-row:is(:hover,:focus-visible,.selected) .commit-row-menu { visibility:visible; opacity:1; }
 .commit-row-menu:hover { background:var(--vscode-toolbar-hoverBackground,var(--idea-hover)); }
 @media(prefers-reduced-motion:no-preference){.commit-row-menu { transition:opacity 100ms ease-out; }}
-.parity-mode .log-workspace .commit-detail-head strong { font-size: calc(var(--kivo-list-font-size) + 1px); font-weight: 650; line-height: 1.4; white-space: pre-wrap; overflow-wrap: anywhere; }
-.parity-mode .log-workspace .commit-body { font-size: 12px; line-height: 1.5; }
+.parity-mode .log-workspace .commit-detail-head { display: block; margin: 0; }
+.parity-mode .log-workspace .commit-detail-head strong { font-size: calc(var(--kivo-list-font-size) + 1px); font-weight: 650; line-height: 1.35; white-space: pre-wrap; overflow-wrap: anywhere; text-wrap: pretty; }
+.parity-mode .log-workspace .commit-body { padding-top: 8px; border-top: 1px solid var(--history-divider, var(--border-subtle)); font-size: 12px; line-height: 1.5; }
 .parity-mode .log-history-pane .graph-row { height:auto; min-height:var(--graph-row-height); }
 .parity-mode .log-history-pane .graph-commit { display:flex; flex-direction:column; align-items:stretch; justify-content:center; gap:2px; padding:3px 8px; }
 .parity-mode .log-history-pane .log-subject { display:flex; align-items:center; gap:5px; }
@@ -1983,6 +2019,10 @@ body.commit-zone-resizing, body.commit-zone-resizing * { cursor: row-resize !imp
 .operation-failure-heading .codicon { color: var(--warning); margin-top: 2px; }
 .operation-failure-heading .icon-button { flex-shrink: 0; width: 22px; height: 22px; }
 .operation-failure p { margin: 4px 0; color: var(--muted); overflow-wrap: anywhere; }
+.operation-failure-context { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 4px 0; color: var(--vscode-descriptionForeground, var(--muted)); overflow-wrap: anywhere; }
+.operation-failure-stage { font-weight: 600; color: var(--vscode-foreground); }
+.operation-failure-context > * { min-width: 0; }
+.operation-failure .operation-failure-help { color: var(--vscode-foreground); }
 .operation-recovery-actions { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 7px; }
 .operation-recovery-actions button { padding: 4px 7px; background: var(--vscode-button-secondaryBackground, var(--surface-soft)); color: var(--vscode-button-secondaryForeground, var(--vscode-foreground)); border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); cursor: pointer; }
 .operation-recovery-actions button:hover { background: var(--vscode-button-secondaryHoverBackground, var(--surface-accent)); }

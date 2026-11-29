@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## 0.7.0 - 2026-11-29
+
+- Separate Pull and Update from Remote into a targeted fetch and an integration step. Report what failed, whether fetching completed, and the next safe action for missing upstreams, divergence, local files, conflicts, or remote access failures.
+- Detect branches registered in another worktree before switching or advancing them. Open an available worktree in a new window, or go straight to its read-only Delivery review. Missing or prunable registrations are not removed automatically.
+- Give the current branch a full row in Commit, show worktree review counts without crowding the branch, and keep the commit message and recent activity closer when the working tree is clean.
+- Give branch names and search more room in History, and remove an exact duplicate subject from the displayed commit body without changing the original commit message.
+
 ## 0.6.5 - 2026-11-26
 
 - Discover linked worktrees and changes to their HEAD from the Commit and History views, including worktrees created by external tools. Review pinned commits and native file diffs without checking out the branch, inspect uncommitted files separately, and explicitly mark the observed HEAD as reviewed.

@@ -10,10 +10,37 @@ export async function verifyWorktreeReview(page, openSurface) {
     return page.evaluate(type => window.__vscodeMessages.findLast(message => message.type === type), type);
   };
   const originalViewport = page.viewportSize();
-  await page.setViewportSize({ width: 360, height: 770 });
-  await openSurface('surface=changes');
+  await page.setViewportSize({ width: 242, height: 770 });
+  await openSurface('surface=changes&state=empty');
+  const branch = 'feature/20261125-keaton';
+  await page.evaluate(branch => {
+    fixture.branch = branch;
+    fixture.repositoryName = 'dom-design';
+    fixture.upstream = undefined;
+    fixture.ahead = 0;
+    fixture.behind = 0;
+    fixture.commits = fixture.commits.map(commit => ({ ...commit, unpushedTo: undefined }));
+    fixture.recentCommits = fixture.recentCommits?.map(commit => ({ ...commit, unpushedTo: undefined }));
+    emit({ type: 'snapshot', payload: fixture });
+  }, branch);
   await send(status(1, 1));
-  await page.locator('#worktree-review-trigger').click();
+  const commitTrigger = page.locator('#worktree-review-trigger');
+  assert.match(await commitTrigger.getAttribute('aria-label'), /Worktrees 2 · 1 to review/);
+  assert.equal(await commitTrigger.locator('.commit-worktree-pending').textContent(), '1 pending');
+  assert.equal(await page.locator('.commit-header-branch').getAttribute('title'), branch);
+  assert.equal(await page.locator('.commit-repository-header').evaluate(header => {
+    const label = header.querySelector('.checkout-branch-label');
+    const trigger = header.querySelector('#worktree-review-trigger');
+    const branch = header.querySelector('.commit-header-branch');
+    return trigger.getBoundingClientRect().bottom <= branch.getBoundingClientRect().top && label.scrollWidth <= label.clientWidth;
+  }), true, 'With pending worktrees, the current branch still has a full, readable row.');
+  assert.equal(await page.locator('#commit-message').evaluate(editor => Math.round(editor.getBoundingClientRect().height)), 64, 'Fitting an empty layout must not squeeze the draft editor.');
+  assert.ok(await page.locator('.commit-changes-tree').evaluate(list => list.clientHeight < 120), 'The clean files area should not push the commit controls to the bottom of a tall sidebar.');
+  if (process.env.KIVO_CAPTURE_DIR) {
+    await mkdir(process.env.KIVO_CAPTURE_DIR, { recursive: true });
+    await page.screenshot({ path: path.join(process.env.KIVO_CAPTURE_DIR, 'commit-worktree-context.png'), animations: 'disabled' });
+  }
+  await commitTrigger.click();
   assert.equal((await last('worktreeReviewOpen')).type, 'worktreeReviewOpen');
   await page.setViewportSize({ width: 960, height: 540 });
   await openSurface('surface=history');

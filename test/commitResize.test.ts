@@ -12,7 +12,9 @@ async function resize() {
     querySelector: (selector: string) => selector === '#commit-message' ? editor : undefined, classList: { toggle: vi.fn() },
     style: { setProperty: (key: string, value: string) => { if (key === '--commit-message-height') editorHeight = parseFloat(value); } } };
   const chrome = [34, 31, 28, 12].map(height => ({ getBoundingClientRect: () => ({ height }) }));
-  const content = { clientHeight: 600, children: [...chrome, tree, panel], querySelector: (selector: string) => selector === '.commit-panel' ? panel : selector === '#commit-message' ? editor : tree };
+  const view = { matches: () => true }; // This fixture exercises the normal, user-sized split.
+  const content = { clientHeight: 600, children: [...chrome, tree, panel], closest: () => view,
+    querySelector: (selector: string) => selector === '.commit-panel' ? panel : selector === '#commit-message' ? editor : tree };
   const splitter = { closest: () => content, setAttribute: vi.fn(), setPointerCapture: vi.fn(), hasPointerCapture: () => true, releasePointerCapture: vi.fn(),
     addEventListener: (name: string, handler: (event: any) => void) => listeners.set(name, handler),
     removeEventListener: (name: string) => listeners.delete(name) };

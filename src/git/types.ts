@@ -1,5 +1,5 @@
-import type { WorktreeSummary } from './checkout';
-export type { WorktreeCreationPlan, WorktreeRemovalPlan, WorktreeRemovalResult, WorktreeSummary } from './checkout';
+import type { OccupiedWorktree, WorktreeSummary } from './checkout';
+export type { OccupiedWorktree, WorktreeCreationPlan, WorktreeRemovalPlan, WorktreeRemovalResult, WorktreeSummary } from './checkout';
 export type ChangeKind = 'modified' | 'added' | 'deleted' | 'renamed' | 'untracked' | 'conflict';
 
 export interface GitChange {
@@ -12,7 +12,9 @@ export interface GitChange {
 }
 
 export interface BranchSummary {
+  /** Navigation path; only present for a verified live worktree. */
   worktreePath?: string;
+  occupiedWorktree?: OccupiedWorktree;
   name: string;
   oid?: string;
   current: boolean;

@@ -51,7 +51,7 @@ const ui = {
   worktreeReview: undefined,
   worktreeReviewRequestId: 0,
   worktreeReviewStatus: new Map(),
-  pendingWorktreeReviewRoot: undefined,
+  pendingWorktreeReviewOpen: undefined,
   stashMessage: '',
   snapshot: undefined,
   repositoryLoading: true,
@@ -1038,10 +1038,16 @@ function renderRepositoryEmpty() {
 function renderOperationFailure() {
   const failure = ui.failure;
   if (!failure || failure.root !== ui.snapshot?.root) return '';
-  const labels = { openWorktree: 'Open worktree', stashes: 'View saved changes', changes: 'Open Changes', details: 'View log', copy: 'Copy details', refresh: 'Refresh' };
+  const text = worktreeText;
+  const labels = { openWorktree: text('Open worktree', '打开工作树'), reviewWorktree: text('Review delivery', '审阅交付'), stashes: text('View saved changes', '查看已保存改动'), changes: text('Open Changes', '查看改动'), details: text('View log', '查看日志'), copy: text('Copy details', '复制详情'), refresh: text('Refresh', '刷新'), retryFetch: text('Fetch remotes', '抓取远程更新'), setUpstream: text('Choose upstream', '选择上游'), viewBranch: text('View branch history', '查看分支历史') };
+  const sync = failure.sync;
+  const stage = !sync ? '' : sync.fetched ? text('Fetch completed', '抓取已完成') : sync.phase === 'fetch' ? text('Fetch did not complete', '抓取未完成') : sync.phase === 'preflight' ? text('Blocked before fetch', '抓取前已拦截') : text('Integration stopped', '整合已停止');
   return `<section class="operation-failure" role="region" aria-live="polite" aria-label="Last Git operation issue" data-failure-id="${failure.id}">
     <div class="operation-failure-heading"><strong>${icon('warning')}${escapeHtml(failure.title)}</strong><button class="icon-button" data-operation-recovery="dismiss" aria-label="Dismiss operation issue" title="Dismiss">${icon('close')}</button></div>
-    ${failure.worktreePath ? `<p class="operation-failure-path">${escapeHtml(failure.worktreePath)}</p>` : ''}
+    ${stage || failure.targetBranch ? `<div class="operation-failure-context">${stage ? `<span class="operation-failure-stage">${stage}</span>` : ''}${failure.targetBranch ? `<code title="${escapeHtml(failure.targetBranch)}">${escapeHtml(failure.targetBranch)}</code>` : ''}${failure.upstream ? `<span title="${escapeHtml(failure.upstream)}">↔ ${escapeHtml(failure.upstream)}</span>` : ''}</div>` : ''}
+    ${Number.isInteger(sync?.ahead) && Number.isInteger(sync?.behind) ? `<p>${text(`${sync.ahead} ahead · ${sync.behind} behind`, `领先 ${sync.ahead} · 落后 ${sync.behind}`)}</p>` : ''}
+    ${failure.explanation ? `<p class="operation-failure-help">${escapeHtml(failure.explanation)}</p>` : ''}
+    ${failure.worktreePath ? `<p class="operation-failure-path" title="${escapeHtml(failure.worktreePath)}">${escapeHtml(failure.worktreePath)}</p>` : ''}
     ${failure.actualBranch ? `<p>Current checkout: ${escapeHtml(failure.actualBranch)}</p>` : ''}
     ${failure.stashHash ? `<p>Saved changes: <code>${escapeHtml(failure.stashHash.slice(0, 8))}</code> · The saved copy is kept.</p>` : ''}
     <div class="operation-recovery-actions">${failure.actions.filter(action => labels[action]).map(action => `<button data-operation-recovery="${action}" ${ui.busy ? 'disabled' : ''}>${labels[action]}</button>`).join('')}</div>
@@ -1219,12 +1225,14 @@ function renderWorktreeReviewTrigger(s) {
   const status = ui.worktreeReviewStatus.get(s.root);
   const label = worktreeCountLabel(status);
   const title = status?.stale ? `${label} — ${worktreeText('Last known counts; refresh in Worktree Review', '上次的统计结果；请在工作树审查中刷新')}` : label;
-  return `<button class="idea-toolbar-button worktree-review-trigger" id="worktree-review-trigger" data-action="open-worktree-review" lang="${worktreeText('en', 'zh')}" title="${escapeHtml(title)}" ${surface === 'history' ? 'aria-haspopup="dialog"' : ''}>${icon('git-compare')}<span>${escapeHtml(label)}</span></button>`;
+  const compact = surface === 'changes';
+  const content = compact ? `<span class="commit-worktree-label">${worktreeText('Worktrees', '工作树')}</span><span class="commit-worktree-count">${status ? status.count : '…'}</span>${status?.pending ? `<span class="commit-worktree-pending">${status.pending} ${worktreeText('pending', '待看')}</span>` : ''}` : `<span>${escapeHtml(label)}</span>`;
+  return `<button class="idea-toolbar-button worktree-review-trigger" id="worktree-review-trigger" data-action="open-worktree-review" lang="${worktreeText('en', 'zh')}" aria-label="${escapeHtml(label)}" title="${escapeHtml(title)}" ${!compact ? 'aria-haspopup="dialog"' : ''}>${icon('git-compare')}${content}</button>`;
 }
 
-function openWorktreeReview(root) {
+function openWorktreeReview(root, entryId, entryVersion) {
   if (surface !== 'history' || root !== ui.snapshot?.root) return;
-  if (ui.worktreeReview) {
+  if (ui.worktreeReview && !entryId) {
     if (!document.activeElement?.closest('#worktree-review-dialog')) app.querySelector('#worktree-review-dialog')?.focus({ preventScroll: true });
     return;
   }
@@ -1235,7 +1243,7 @@ function openWorktreeReview(root) {
   ui.branchContextMenu = undefined;
   ui.commitContextMenu = undefined;
   ui.fileContextMenu = undefined;
-  ui.worktreeReview = { root, section: 'commits' };
+  ui.worktreeReview = { root, section: 'commits', initialEntry: entryId ? { id: entryId, version: entryVersion } : undefined };
   requestWorktreeReviewList();
   app.querySelector('#worktree-review-dialog')?.focus({ preventScroll: true });
 }
@@ -1260,12 +1268,12 @@ function requestWorktreeReviewList() {
   post('worktreeReviewList', { root: review.root, requestId: review.listRequest });
 }
 
-function requestWorktreeReviewDetails(entry, preserveSelection = false) {
+function requestWorktreeReviewDetails(entry, preserveSelection = false, section = 'commits') {
   const review = ui.worktreeReview;
   if (!review || review.markRequest || review.listRequest) return;
   review.selected = entry;
   if (!preserveSelection) {
-    review.section = 'commits';
+    review.section = section;
     review.selectedHash = undefined;
   }
   review.details = undefined;
@@ -1536,9 +1544,10 @@ function renderCommitRepository(s) {
   const name = s.repositoryName || 'Repository';
   const title = `${name}${s.root ? `\n${s.root}` : ''}`;
   const label = `${icon('repo')}<span class="commit-repository-name">${escapeHtml(name)}</span>`;
+  const branch = s.branch === '(detached)' ? 'Detached HEAD' : s.branch;
   return `<div class="commit-repository-header">${s.repositoryCount > 1
     ? `<button class="commit-repository-label commit-repository-picker" data-action="choose-repository" aria-label="Choose repository, current ${escapeHtml(name)}" aria-haspopup="dialog" title="${escapeHtml(title)}\nChoose repository" ${ui.busy ? 'disabled' : ''}>${label}${icon('chevron-down')}</button>`
-    : `<div class="commit-repository-label" aria-label="Current repository ${escapeHtml(name)}" title="${escapeHtml(title)}">${label}</div>`}<button class="commit-header-branch" data-checkout-pending="${ui.checkoutPending}" data-action="branches" aria-haspopup="dialog" aria-expanded="${ui.branchOpen}" title="${escapeHtml(s.branch)}" aria-label="Current branch ${escapeHtml(s.branch)}; open branches" ${ui.busy ? 'disabled' : ''}>${icon(ui.checkoutPending ? 'loading' : 'git-branch', ui.checkoutPending ? 'codicon-modifier-spin' : '')}<span class="checkout-branch-label">${escapeHtml(s.branch === '(detached)' ? 'Detached HEAD' : s.branch)}</span></button>${renderWorktreeReviewTrigger(s)}</div>`;
+    : `<div class="commit-repository-label" aria-label="Current repository ${escapeHtml(name)}" title="${escapeHtml(title)}">${label}</div>`}${renderWorktreeReviewTrigger(s)}<button class="commit-header-branch" data-checkout-pending="${ui.checkoutPending}" data-action="branches" aria-haspopup="dialog" aria-expanded="${ui.branchOpen}" title="${escapeHtml(branch)}" aria-label="Current branch ${escapeHtml(branch)}; open branches" ${ui.busy ? 'disabled' : ''}>${icon(ui.checkoutPending ? 'loading' : 'git-branch', ui.checkoutPending ? 'codicon-modifier-spin' : '')}<span class="checkout-branch-label">${escapeHtml(branch)}</span>${icon('chevron-down', 'commit-branch-chevron')}</button></div>`;
 }
 
 function renderCommitToolbar(s) {
@@ -1657,7 +1666,10 @@ function commitPushStatusRows(s) {
   } else if (s.trackingKnown === true) remote = state('none', 'muted', 'circle-outline', text('No known outgoing commits', '没有已知的待推送提交'));
   else remote = state('unknown', 'muted', 'question', text('Outgoing status unknown', '待推送状态未知'));
 
-  return [[text('Commit', '提交'), 'commit', local], [text('Push', '推送'), 'push', remote]].map(([name, kind, item]) => {
+  const clean = !s.changes.length && !s.operation && !ui.busy && local.id === 'not-ready' &&
+    !ui.changeQuery.trim() && ui.changeFilter === 'all';
+  const rows = [[text('Commit', '提交'), 'commit', local], [text('Push', '推送'), 'push', remote]];
+  return rows.filter(([, kind]) => !clean || kind !== 'commit').map(([name, kind, item]) => {
     const description = item.label === item.detail ? item.label : `${item.label} · ${item.detail}`;
     return `<div class="commit-status-row" data-commit-status="${kind}" data-state="${item.id}" data-tone="${item.tone}" title="${escapeHtml(description)}"><span class="commit-status-name">${name}</span>${icon(item.symbol, item.tone === 'progress' ? 'codicon-modifier-spin' : '')}<span class="commit-status-value ${item.id === 'missing-remote' || item.id === 'missing-upstream' || item.id === 'unpublished' ? 'commit-publish-hint' : ''}">${escapeHtml(item.label)}</span></div>`;
   }).join('');
@@ -1705,7 +1717,7 @@ function renderChanges(s) {
       ${renderConflictState(s)}
       <div class="commit-changes-heading" role="heading" aria-level="2"><span class="changes-heading-label">${kivoIcon('changes', 'changes-heading-icon')}<span>Changes</span></span><small>${filtersActive ? `${filteredTotal}/${s.changes.length}` : s.changes.length} ${s.changes.length === 1 ? 'file' : 'files'}</small></div>
       ${ui.changeSearchOpen ? `<div class="commit-change-search"><input id="change-search" type="search" aria-label="Search changed files by path or status" placeholder="Path or status…" value="${escapeHtml(ui.changeQuery)}"><select id="change-filter" aria-label="Filter changed files by type or Git state"><option value="all" ${ui.changeFilter === 'all' ? 'selected' : ''}>All changes</option><option value="staged" ${ui.changeFilter === 'staged' ? 'selected' : ''}>Staged</option><option value="worktree" ${ui.changeFilter === 'worktree' ? 'selected' : ''}>Working tree</option><option value="modified" ${ui.changeFilter === 'modified' ? 'selected' : ''}>Modified</option><option value="added" ${ui.changeFilter === 'added' ? 'selected' : ''}>Added</option><option value="deleted" ${ui.changeFilter === 'deleted' ? 'selected' : ''}>Deleted</option><option value="renamed" ${ui.changeFilter === 'renamed' ? 'selected' : ''}>Renamed</option><option value="untracked" ${ui.changeFilter === 'untracked' ? 'selected' : ''}>Untracked</option><option value="conflict" ${ui.changeFilter === 'conflict' ? 'selected' : ''}>Conflicts</option></select><kbd>Esc</kbd></div>` : ''}
-      <div class="lists commit-changes-tree" id="kivo-commit-changes">${lists}${!filteredTotal ? `<div class="commit-empty-list" role="status">${icon(filtersActive ? 'search' : 'check')}<strong>${filtersActive ? 'No matching files' : 'Working tree clean'}</strong><span>${filtersActive ? 'Try another path or clear your filters.' : 'Your changes will appear here.'}</span>${filtersActive ? '<button class="text-button" data-action="clear-change-filters">Clear filters</button>' : ''}</div>` : ''}</div>
+      <div class="lists commit-changes-tree" id="kivo-commit-changes">${lists}${!filteredTotal ? `<div class="commit-empty-list ${filtersActive ? 'is-filtered' : 'is-clean'}" role="status">${icon(filtersActive ? 'search' : 'check')}<strong>${filtersActive ? worktreeText('No matching files', '没有符合条件的文件') : worktreeText('Working tree clean', '工作区干净')}</strong>${filtersActive ? `<span>${worktreeText('Try another path or clear your filters.', '请更换路径或清除筛选。')}</span><button class="text-button" data-action="clear-change-filters">${worktreeText('Clear filters', '清除筛选')}</button>` : ''}</div>` : ''}</div>
       <div class="commit-panel-splitter" data-commit-panel-splitter role="separator" aria-label="Resize changes and commit message" aria-controls="kivo-commit-changes kivo-commit-message" aria-orientation="horizontal" aria-valuemin="${COMMIT_PANEL_MIN_HEIGHT}" aria-valuenow="${Math.round(ui.commitMessageHeight)}" tabindex="0" title="Drag to resize. Double-click to reset."></div>
       <footer class="commit-panel ${ui.commitMessageHeight === 0 ? 'message-collapsed' : ''}" id="kivo-commit-message" style="--commit-message-height:${Math.round(ui.commitMessageHeight)}px">
       <div class="commit-message-heading"><button class="commit-message-label" data-action="edit-commit-message" aria-controls="commit-message" aria-expanded="${ui.commitMessageHeight > 0}" aria-label="${ui.commitMessageHeight > 0 ? 'Collapse' : 'Expand'} commit message" title="${ui.commitMessageHeight > 0 ? 'Collapse' : 'Expand'} commit message">${icon(ui.commitMessageHeight > 0 ? 'chevron-down' : 'chevron-right')}<span>Message</span><span class="commit-message-hint" ${ui.commitMessageHeight > 0 ? 'hidden' : ''}>Expand</span></button><button class="idea-toolbar-button commit-message-tool" data-action="reuse-commit-message" aria-label="Reuse a recent commit message" title="Reuse a recent commit message" ${ui.busy ? 'disabled' : ''}>${icon('history')}</button><button class="idea-toolbar-button commit-message-tool" data-action="open-settings" aria-label="Kivo Git settings" title="Kivo Git settings">${icon('gear')}</button>${!selection.selectedChanges.length ? renderSelectionStatus() : ''}</div>
@@ -2098,6 +2110,15 @@ function renderCommitFileTree(node, depth = 0, parentPath = '') {
   }).join('')}`;
 }
 
+function commitDetailBody(body, subject) {
+  if (!body || body === subject) return '';
+  if (!subject || !body.startsWith(subject)) return body;
+  // Git sends %B, but the fixture and some callers may supply body-only text.
+  // Strip an exact subject line, never a same-line prefix of distinct text.
+  const remainder = body.slice(subject.length);
+  return /^\r?\n/.test(remainder) ? remainder.replace(/^\r?\n(?:[\t ]*\r?\n)*/, '') : body;
+}
+
 function renderCommitDetails(s) {
   const toolbar = `<div class="commit-detail-toolbar"><span class="commit-detail-caption">Commit details</span><span class="toolbar-spacer"></span><button class="idea-toolbar-button" data-action="refresh" aria-label="Refresh History" title="Refresh History">${icon('refresh')}</button>${ui.selectedCommitHash ? `<button class="idea-toolbar-button" data-action="close-commit" aria-label="Clear selected commit" title="Clear selection">${icon('close')}</button>` : ''}</div>`;
   if (!ui.selectedCommitHash) {
@@ -2110,13 +2131,14 @@ function renderCommitDetails(s) {
     return `<aside class="commit-detail commit-detail-empty" id="kivo-log-details" aria-label="Commit details">${toolbar}<div class="inline-empty" role="${ui.commitDetailsError ? 'alert' : 'status'}">${ui.commitDetailsError ? `${escapeHtml(ui.commitDetailsError)} <button data-action="retry-commit">Retry</button>` : `${icon('loading', 'codicon-modifier-spin')} Loading commit details…`}</div></aside>`;
   }
   const metadataHeight = Math.round(Math.max(COMMIT_METADATA_MIN_HEIGHT, ui.commitMetadataHeight));
+  const body = commitDetailBody(details?.body, commit.subject);
   return `<aside class="commit-detail" id="kivo-log-details" aria-label="Commit details" style="--commit-metadata-height:${metadataHeight}px">
     ${toolbar}
     <div class="commit-metadata" tabindex="0" aria-label="Commit metadata">
-      <div class="commit-detail-head"><strong title="${escapeHtml(commit.subject)}">${escapeHtml(commit.subject)}</strong></div>
+      <h3 class="commit-detail-head"><strong title="${escapeHtml(commit.subject)}">${escapeHtml(commit.subject)}</strong></h3>
       <div class="commit-detail-meta">${renderCommitAuthor(commit.author)}<time datetime="${escapeHtml(commit.date || '')}">${absoluteTime(commit.date)}</time><code title="${escapeHtml(commit.hash)}">${escapeHtml(commit.shortHash || commit.hash.slice(0, 7))}</code></div>
       ${commit.refs?.length ? `<div class="commit-detail-refs">${commit.refs.map(renderRef).join('')}</div>` : ''}
-      ${details?.body && details.body !== details.subject ? `<p class="commit-body">${escapeHtml(details.body)}</p>` : ''}
+      ${body ? `<p class="commit-body">${escapeHtml(body)}</p>` : ''}
       ${details?.parents?.length ? `<div class="detail-parents"><span>Parents</span>${details.parents.map((parent) => `<code title="${escapeHtml(parent)}">${escapeHtml(parent.slice(0, 8))}</code>`).join('')}</div>` : ''}
     </div>
     <div class="commit-detail-splitter" data-commit-detail-splitter role="separator" aria-label="Resize commit information and changed files" aria-orientation="horizontal" aria-valuemin="${COMMIT_METADATA_MIN_HEIGHT}" aria-valuenow="${metadataHeight}" tabindex="0" title="Drag to resize. Double-click to reset."></div>
@@ -2129,13 +2151,22 @@ function renderCommitDetails(s) {
   </aside>`;
 }
 
+function renderLogBranchLabel(label) {
+  const lastSlash = label.lastIndexOf('/');
+  const prefix = lastSlash === -1 ? '' : `<span class="log-branch-prefix">${renderHistoryPathLabel(label.slice(0, lastSlash + 1))}</span>`;
+  return `<span class="checkout-branch-label">${prefix}<span class="log-branch-tail">${escapeHtml(label.slice(lastSlash + 1))}</span></span>`;
+}
+
 function renderLogBranchRow(branch, depth = 0, sync = '') {
   const kind = branch.kind === 'tag' ? 'tag' : 'branch';
   const label = branch.leaf || branch.name;
-  const row = `<button class="log-branch-row ${branch.current ? 'current' : ''} ${ui.graphBranchFilter === branch.name ? 'selected' : ''}" style="--tree-indent:${historyTreeIndent(depth)}px" data-log-branch="${escapeHtml(branch.name)}" data-branch-ref="${escapeHtml(branch.name)}" data-branch-remote="${branch.remote ? 'true' : 'false'}" data-branch-kind="${kind}" aria-pressed="${ui.graphBranchFilter === branch.name}" aria-haspopup="menu" title="Show ${escapeHtml(branch.name)} history · Right-click for ${kind} actions">${icon(branch.current && ui.checkoutPending ? 'loading' : branch.remote ? 'cloud' : kind === 'tag' ? 'tag' : 'git-branch', branch.current && ui.checkoutPending ? 'codicon-modifier-spin' : '')}<span class="checkout-branch-label">${renderHistoryPathLabel(label)}</span>${sync}${branch.worktreePath ? `<small class="worktree-badge" title="${escapeHtml(branch.worktreePath)}">Worktree</small>` : ''}${branch.current ? '<small>HEAD</small>' : ''}</button>`;
+  const blockedWorktree = branch.occupiedWorktree && branch.occupiedWorktree.status !== 'live';
+  const worktreePath = branch.occupiedWorktree?.path || branch.worktreePath;
+  const badges = `${branch.current ? '<small class="log-branch-head" title="Current checkout (HEAD)">HEAD</small>' : ''}${sync}${worktreePath ? `<small class="worktree-badge" title="${escapeHtml(worktreePath)}">${blockedWorktree ? 'Worktree unavailable' : 'Worktree'}</small>` : ''}`;
+  const row = `<button class="log-branch-row ${branch.current ? 'current' : ''} ${ui.graphBranchFilter === branch.name ? 'selected' : ''}" style="--tree-indent:${historyTreeIndent(depth)}px" data-log-branch="${escapeHtml(branch.name)}" data-branch-ref="${escapeHtml(branch.name)}" data-branch-remote="${branch.remote ? 'true' : 'false'}" data-branch-kind="${kind}" aria-pressed="${ui.graphBranchFilter === branch.name}" aria-haspopup="menu" title="Show ${escapeHtml(branch.name)} history · Right-click for ${kind} actions">${icon(branch.current && ui.checkoutPending ? 'loading' : branch.remote ? 'cloud' : kind === 'tag' ? 'tag' : 'git-branch', branch.current && ui.checkoutPending ? 'codicon-modifier-spin' : '')}<span class="log-branch-copy">${renderLogBranchLabel(label)}${badges ? `<span class="log-branch-status">${badges}</span>` : ''}</span></button>`;
   if (branch.remote || branch.current || kind === 'tag' || !branch.upstream || branch.upstreamGone) return row;
-  const title = `Update ${branch.name} from ${branch.upstream} (fast-forward only)`;
-  return `<div class="log-branch-entry ${ui.graphBranchFilter === branch.name ? 'selected' : ''}">${row}<button class="log-branch-update" data-update-branch="${escapeHtml(branch.name)}" aria-label="${escapeHtml(title)}" title="${escapeHtml(title)}" ${ui.busy ? 'disabled' : ''}>${icon('arrow-down')}</button></div>`;
+  const title = branch.worktreePath ? `Open worktree to update ${branch.name}` : `Update ${branch.name} from ${branch.upstream} (fast-forward only)`;
+  return `<div class="log-branch-entry ${ui.graphBranchFilter === branch.name ? 'selected' : ''}">${row}<button class="log-branch-update" data-update-branch="${escapeHtml(branch.name)}" aria-label="${escapeHtml(title)}" title="${escapeHtml(title)}" ${ui.busy ? 'disabled' : ''}>${icon(branch.worktreePath ? 'folder-opened' : 'arrow-down')}</button></div>`;
 }
 
 function renderLogBranchSync(branch, snapshot) {
@@ -2191,7 +2222,7 @@ function renderLogBranchPane(s) {
     </section>`;
   };
   return `<aside class="log-branch-pane" id="kivo-log-branches" aria-label="History branches">
-    <section class="log-current-branch" data-checkout-pending="${ui.checkoutPending}" aria-label="Current checkout"><small role="status" title="${escapeHtml(ui.checkoutPending ? ui.operationMessage : 'Current checkout')}">${escapeHtml(ui.checkoutPending ? ui.operationMessage : 'Current checkout')}</small>${current ? renderLogBranchRow(current, 0, renderLogBranchSync(current, s)) : `<span class="detached-checkout">${icon(s.branch === '(detached)' ? 'git-commit' : 'git-branch')} <span class="checkout-branch-label">${escapeHtml(s.branch === '(detached)' ? 'Detached HEAD' : s.branch)}</span></span>`}</section>
+    <section class="log-current-branch" data-checkout-pending="${ui.checkoutPending}" aria-label="Current checkout"><small role="status" title="${escapeHtml(ui.checkoutPending ? ui.operationMessage : 'Current checkout')}">${escapeHtml(ui.checkoutPending ? ui.operationMessage : 'Current checkout')}</small>${current ? renderLogBranchRow(current, 0, renderLogBranchSync(current, s)) : `<span class="detached-checkout" title="${escapeHtml(s.branch === '(detached)' ? 'Detached HEAD' : s.branch)}">${icon(s.branch === '(detached)' ? 'git-commit' : 'git-branch')}${renderLogBranchLabel(s.branch === '(detached)' ? 'Detached HEAD' : s.branch)}</span>`}</section>
     <label class="log-branch-search">${icon('search')}<input id="log-branch-search" aria-label="Branch or tag" placeholder="Branch or tag" value="${escapeHtml(ui.logBranchQuery)}"></label>
     <div class="log-branch-tree">
       ${group('local', 'Local', local, query ? 'No matching local branches' : 'No other local branches')}
@@ -2219,7 +2250,7 @@ function renderBranchContextMenu() {
   return `<div class="context-menu branch-context-menu" data-branch-context role="menu" aria-label="Actions for ${escapeHtml(menu.ref)}" style="left:${left}px;top:${top}px">
     <div class="context-menu-title branch-context-title"><span>${icon(menu.remote ? 'cloud' : menu.kind === 'tag' ? 'tag' : 'git-branch')}</span><strong title="${escapeHtml(menu.ref)}">${escapeHtml(menu.ref)}</strong></div>
     ${menu.kind === 'branch' && !menu.current ? `<button role="menuitem" data-branch-context-action="checkout" ${ui.busy ? 'disabled' : ''}>${icon('check')}<span>${selected?.worktreePath ? 'Open Worktree…' : 'Checkout'}</span></button>` : ''}
-    ${trackedLocal ? `<button role="menuitem" data-branch-context-action="update" ${ui.busy ? 'disabled' : ''}>${icon('arrow-down')}<span>Update from Remote</span></button>` : ''}
+    ${trackedLocal ? `<button role="menuitem" data-branch-context-action="update" ${ui.busy ? 'disabled' : ''}>${icon(selected?.worktreePath ? 'folder-opened' : 'arrow-down')}<span>${selected?.worktreePath ? 'Open Worktree to Update…' : 'Update from Remote'}</span></button>` : ''}
     ${local ? `<button role="menuitem" data-branch-context-action="push" ${ui.busy || ui.pushPreparing?.active ? 'disabled' : ''}>${icon(trackedLocal ? 'arrow-up' : 'cloud-upload')}<span>${trackedLocal ? 'Push…' : 'Publish Branch…'}</span></button>` : ''}
     ${menu.kind === 'branch' && !menu.current ? `<button role="menuitem" data-branch-context-action="compare" ${ui.busy ? 'disabled' : ''}>${icon('compare-changes')}<span>Compare with Current</span></button>` : ''}
     <button role="menuitem" data-branch-context-action="new" ${ui.busy ? 'disabled' : ''}>${icon('git-branch-create')}<span>New Branch from this ${refLabel}…</span></button>
@@ -2335,10 +2366,10 @@ function renderLogFilterBar(s, commits) {
   const filterLabel = filterCount ? `${filters}${text(`, ${filterCount} active`, `，已启用 ${filterCount} 项`)}` : filters;
   const resetLabel = text('Reset search and filters', '重置搜索和筛选条件');
   return `<div class="log-filter-bar" lang="${zh ? 'zh' : 'en'}"><div class="graph-toolbar-head">
-    <label class="graph-search log-search">${icon('search')}<input id="graph-search" aria-label="${text('Search by text or hash', '按文本或哈希搜索')}" placeholder="${text('Search commits or hash', '搜索提交或哈希')}" value="${escapeHtml(ui.graphQuery)}"></label>
+    <label class="graph-search log-search" title="${text('Search commits by text or hash', '按文本或哈希搜索提交')}">${icon('search')}<input id="graph-search" aria-label="${text('Search by text or hash', '按文本或哈希搜索')}" placeholder="${text('Search commits', '搜索提交或哈希')}" value="${escapeHtml(ui.graphQuery)}"></label>
     <select id="kivo-history-filter-ref" class="history-ref-select" data-graph-filter="branch" aria-label="${text('Filter by branch or tag', '按分支或标签筛选')}" title="${escapeHtml(ref || allRefs)}"><option value="" ${ref ? '' : 'selected'}>${allRefs}</option>${branchOptions.map((branch) => `<option value="${escapeHtml(branch)}" ${ref === branch ? 'selected' : ''}>${escapeHtml(branch)}</option>`).join('')}</select>
     <div class="history-filter-disclosure">
-      <button type="button" id="kivo-history-filters-trigger" class="history-filters-trigger" data-action="toggle-history-filters" aria-controls="kivo-history-filters" aria-expanded="${ui.historyFiltersOpen}" aria-label="${filterLabel}" title="${filterLabel}">${icon('filter')}<span>${filters}</span><span class="history-filters-count" aria-hidden="true" ${filterCount ? '' : 'hidden'}>${filterCount}</span>${icon('chevron-down')}</button>
+      <button type="button" id="kivo-history-filters-trigger" class="history-filters-trigger" data-action="toggle-history-filters" aria-controls="kivo-history-filters" aria-expanded="${ui.historyFiltersOpen}" aria-label="${filterLabel}" title="${filterLabel}">${icon('filter')}<span>${text('Filters', '筛选')}</span><span class="history-filters-count" aria-hidden="true" ${filterCount ? '' : 'hidden'}>${filterCount}</span>${icon('chevron-down')}</button>
       <div class="history-filters-panel" id="kivo-history-filters" role="group" aria-labelledby="kivo-history-filters-title" ${ui.historyFiltersOpen ? '' : 'hidden'}>
         <strong id="kivo-history-filters-title">${filters}</strong>
         <div class="graph-filters">
@@ -2734,6 +2765,14 @@ function runCommitContextAction(event) {
   render();
 }
 
+function updateBranchFromHistory(name) {
+  const snapshot = ui.snapshot;
+  if (!snapshot || ui.busy) return;
+  const branch = snapshot.branches.find(item => !item.remote && item.name === name);
+  if (!branch) return;
+  post(branch.worktreePath ? 'openWorktree' : 'updateBranch', { root: snapshot.root, branch: name });
+}
+
 function runBranchContextAction(event) {
   event.preventDefault();
   event.stopPropagation();
@@ -2754,8 +2793,8 @@ function runBranchContextAction(event) {
   }
   if (action === 'merge' && !ui.busy) post('mergeBranch', { branch: menu.ref });
   if (action === 'update' && !ui.busy && !menu.remote) {
-    if (menu.current) post('pull', { strategy: 'ff-only' });
-    else post('updateBranch', { branch: menu.ref });
+    if (menu.current) post('pull', { root: ui.snapshot.root, branch: menu.ref, strategy: 'ff-only' });
+    else updateBranchFromHistory(menu.ref);
   }
   if (action === 'push' && !ui.busy && !menu.remote) {
     if (menu.current) post('push');
@@ -2990,7 +3029,15 @@ function commitPanelBounds(splitter) {
     return height + child.getBoundingClientRect().height + (Number.parseFloat(style.marginTop) || 0) + (Number.parseFloat(style.marginBottom) || 0);
   }, 0);
   const form = (panel?.getBoundingClientRect().height || 0) - (editor?.getBoundingClientRect().height || 0);
-  const available = (content?.clientHeight || 0) - chrome - form;
+  const view = content?.closest('.changes-content');
+  const fitsCleanContent = view && !view.matches('.recent-resized, .recent-collapsed') &&
+    tree?.querySelector('.commit-empty-list.is-clean') && !content.querySelector('.conflict-state') &&
+    window.matchMedia('(min-height: 560px)').matches;
+  // A content-sized upper pane cannot use its current height as its growth budget.
+  const paneHeight = fitsCleanContent
+    ? view.clientHeight - (view.querySelector('.commit-lower')?.offsetHeight || 0) - (view.querySelector('.commit-zone-splitter')?.offsetHeight || 0)
+    : (content?.clientHeight || 0);
+  const available = paneHeight - chrome - form;
   // Only the editor consumes this budget. Labels and action buttons never shrink.
   const maximum = content ? Math.min(COMMIT_PANEL_MAX_HEIGHT, Math.max(0, available - 112)) : COMMIT_PANEL_MAX_HEIGHT;
   return { minimum: COMMIT_PANEL_MIN_HEIGHT, maximum };
@@ -3483,7 +3530,7 @@ function bind() {
     setHistoryRef(event.currentTarget.dataset.logBranch || '');
   });
   once('[data-update-branch]', 'click', (event) => {
-    if (!ui.busy) post('updateBranch', { branch: event.currentTarget.dataset.updateBranch });
+    updateBranchFromHistory(event.currentTarget.dataset.updateBranch);
   });
   once('[data-log-branch]', 'keydown', (event) => {
     if (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) return;
@@ -3536,7 +3583,7 @@ function bind() {
     const strategy = event.currentTarget.dataset.pullStrategy;
     ui.pullMenuOpen = false;
     render();
-    post('pull', { strategy });
+    if (ui.snapshot) post('pull', { root: ui.snapshot.root, branch: ui.snapshot.branch, strategy });
   });
   once('[data-pull-strategy]', 'keydown', (event) => {
     if (event.key === 'Escape') {
@@ -4123,8 +4170,8 @@ function receiveWorktreeReview(message) {
   }
   if (surface !== 'history') return;
   if (type === 'worktreeReviewShown') {
-    if (!ui.snapshot) ui.pendingWorktreeReviewRoot = root;
-    else if (root === ui.snapshot.root) openWorktreeReview(root);
+    if (!ui.snapshot) ui.pendingWorktreeReviewOpen = { root, entryId: message.entryId, entryVersion: message.entryVersion };
+    else if (root === ui.snapshot.root) openWorktreeReview(root, message.entryId, message.entryVersion);
     return;
   }
   const review = ui.worktreeReview;
@@ -4139,8 +4186,14 @@ function receiveWorktreeReview(message) {
       const previous = review.selected;
       review.entries = message.entries || [];
       review.viewedStatus = ui.worktreeReviewStatus.get(root);
-      const selected = previous && review.entries.find(entry => entry.id === previous.id);
-      if (selected) { requestWorktreeReviewDetails(selected, selected.version === previous.version); return; }
+      const initial = review.initialEntry;
+      review.initialEntry = undefined;
+      const selected = review.entries.find(entry => entry.id === (initial?.id || previous?.id));
+      if (selected && (!initial || selected.kind !== 'removed' && selected.version === initial.version)) {
+        requestWorktreeReviewDetails(selected, !initial && selected.version === previous?.version, initial ? 'delivery' : 'commits');
+        return;
+      }
+      if (initial) review.listError = worktreeText('The selected worktree changed. Choose an entry to review its latest version.', '选中的工作树已变化，请选择要审阅的最新版本。');
       review.selected = undefined;
       review.detailsRequest = undefined;
       review.commitRequest = undefined;
@@ -4443,14 +4496,14 @@ window.addEventListener('message', (event) => {
       toast('Commit is not in the available history.', 'error');
     }
     if (ui.pendingRevealHash && !historySearchActive()) requestOlderHistoryForHash();
-    const pendingWorktreeReviewRoot = ui.pendingWorktreeReviewRoot;
-    ui.pendingWorktreeReviewRoot = undefined;
-    if (pendingWorktreeReviewRoot === nextRoot) openWorktreeReview(nextRoot);
+    const pendingReview = ui.pendingWorktreeReviewOpen;
+    ui.pendingWorktreeReviewOpen = undefined;
+    if (pendingReview?.root === nextRoot) openWorktreeReview(nextRoot, pendingReview.entryId, pendingReview.entryVersion);
   }
   if (message.type === 'empty' || message.type === 'repositoryLoading') {
     persist();
     closeWorktreeReview(false);
-    if (message.type === 'empty') ui.pendingWorktreeReviewRoot = undefined;
+    if (message.type === 'empty') ui.pendingWorktreeReviewOpen = undefined;
     ui.pushReview = undefined;
     ui.pushPreparing = undefined;
     clearPushCommitPreview(true);

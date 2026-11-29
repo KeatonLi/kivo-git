@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
 import { GitClient } from './git/GitClient';
+import { sameWorktreePath } from './git/checkout';
 import { WorktreeReviewState, type WorktreeReviewEntry } from './git/WorktreeReviewState';
 import { readWorktreeReviewInventory, readWorktreeReviewData, readWorktreeReviewPage, readWorktreeReviewTargets, readWorktreeReviewDelivery,
   type WorktreeReviewInventory, type WorktreeReviewRange, type WorktreeReviewTarget, type WorktreeReviewDelivery } from './git/WorktreeReviewGit';
@@ -30,7 +31,7 @@ export class WorktreeReviewController implements vscode.Disposable {
   private stale = false;
   private revision = 0;
   private generation = 0;
-  private pendingOpen?: string;
+  private pendingOpen?: { root: string; entryId?: string; entryVersion?: number };
   private watcher?: vscode.FileSystemWatcher;
   private watching?: string;
   private timer?: ReturnType<typeof setTimeout>;
@@ -108,10 +109,26 @@ export class WorktreeReviewController implements vscode.Disposable {
   async ready(surface: KivoSurface, root: string): Promise<void> {
     if (!this.isActive(root)) return;
     await this.post(surface, this.status(root));
-    if (surface === 'history' && this.pendingOpen === root) {
+    const pending = this.pendingOpen;
+    if (surface === 'history' && pending?.root === root) {
       // If the view has not mounted, keep the request for its ready message.
-      if (await this.post(surface, { type: 'worktreeReviewShown', root }) === true && this.pendingOpen === root) this.pendingOpen = undefined;
+      if (await this.post(surface, { type: 'worktreeReviewShown', ...pending }) === true && this.pendingOpen === pending) this.pendingOpen = undefined;
     }
+  }
+
+  async open(root: string, target?: { path: string; branch: string }): Promise<void> {
+    if (!this.isActive(root)) return;
+    let selected: WorktreeReviewEntry | undefined;
+    if (target) {
+      await this.refresh(root);
+      if (!this.isActive(root)) return;
+      selected = !this.stale ? this.scope?.state.entries().find(entry => entry.kind !== 'removed' && !entry.isCurrent &&
+        entry.branch === target.branch && sameWorktreePath(entry.path, target.path)) : undefined;
+      if (!selected) throw new Error('This branch is no longer available in that worktree. Refresh and check the current registration.');
+    }
+    this.pendingOpen = { root, ...(selected ? { entryId: selected.id, entryVersion: selected.version } : {}) };
+    await this.focusHistory();
+    await this.ready('history', root);
   }
 
   refresh(root: string): Promise<void> {
@@ -175,9 +192,7 @@ export class WorktreeReviewController implements vscode.Disposable {
     const { root, type } = message;
     if (!this.isActive(root)) return;
     if (type === 'worktreeReviewOpen') {
-      this.pendingOpen = root;
-      await this.focusHistory();
-      await this.ready('history', root);
+      await this.open(root);
       return;
     }
     if (surface !== 'history') return;

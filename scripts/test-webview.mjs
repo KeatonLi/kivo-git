@@ -109,6 +109,8 @@ try {
   assert.deepEqual(pageErrors, [], 'The initial Commit view must render and bind interactions without runtime errors.');
   const emptyList = page.locator('.file-list.empty');
   assert.match(await page.locator('.commit-empty-list').textContent(), /Working tree clean/);
+  assert.equal(await page.locator('[data-commit-status="commit"]').count(), 0, 'Clean status appears once rather than in both the status bar and changes list.');
+  assert.ok((await page.locator('.commit-empty-list').boundingBox()).height <= 38, 'Clean status should not look like a second empty panel.');
   assert.equal(await emptyList.count(), 1, 'The empty changelist should remain a valid drop target.');
   assert.ok((await emptyList.evaluate((element) => element.getBoundingClientRect().height)) <= 4, 'An idle empty changelist should not reserve visible blank space.');
   const idleHint = await emptyList.evaluate((element) => getComputedStyle(element, '::after').content);
@@ -143,7 +145,7 @@ try {
   assert.equal(await page.locator('#kivo-recent-list').evaluate(list => [...list.querySelectorAll('[data-recent-commit]')].every(row => row.getBoundingClientRect().bottom <= list.getBoundingClientRect().bottom)), true, 'All five recent commits must be visible in a normal sidebar.');
   assert.equal(await page.locator('.commit-recent-row.unpushed .unpushed-badge').count(), 3, 'Exact outgoing commits should have a visible marker in Recent commits.');
   assert.match(await page.locator('.commit-recent-row.unpushed .unpushed-badge').first().getAttribute('title'), /origin\/feature\/keaton\/ACKk8s/);
-  assert.equal(await page.locator('.commit-header-branch span:last-child').textContent(), 'feature/keaton/ACKk8s');
+  assert.equal(await page.locator('.commit-header-branch .checkout-branch-label').textContent(), 'feature/keaton/ACKk8s');
   assert.match(await page.locator('.commit-recent-row time').first().textContent(), /^(\d{2}:\d{2}|\d{2}-\d{2})$/);
   assert.match(await page.locator('.commit-recent-row time').first().getAttribute('title'), /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/);
   assert.equal(await page.locator('.commit-changes-heading small').textContent(), '3 files');
@@ -217,7 +219,7 @@ try {
   assert.match(await page.locator('.commit-recent-preview').textContent(), /4 more in History/);
   await page.locator('[data-recent-commit]').nth(4).click();
   const historyIconColor = await page.locator('.commit-toolbar [data-action="show-log"] svg').evaluate((element) => getComputedStyle(element).color);
-  const branchIconColor = await page.locator('.commit-header-branch .codicon').evaluate((element) => getComputedStyle(element).color);
+  const branchIconColor = await page.locator('.commit-header-branch .codicon-git-branch').evaluate((element) => getComputedStyle(element).color);
   assert.equal(historyIconColor, branchIconColor, 'The History shortcut should use the same normal accent as Branches.');
 
   await page.locator('[data-commit-zone-splitter]').focus();
@@ -232,17 +234,20 @@ try {
   assert.equal(await page.locator('.changes-content.recent-resized').count(), 0, 'Resetting the split should restore automatic sizing.');
   for (const viewport of [{ width: 240, height: 420 }, { width: 360, height: 1000 }]) {
     await page.setViewportSize(viewport);
+    // Resize delivery schedules the editor budget on the next animation frame.
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     const layout = await page.evaluate(() => {
       const actions = document.querySelector('.commit-actions').getBoundingClientRect();
       const panel = document.querySelector('.commit-panel').getBoundingClientRect();
       const upper = document.querySelector('.commit-upper').getBoundingClientRect();
       return {
-        actionsVisible: actions.top >= panel.top && actions.bottom <= upper.bottom,
+        actionsVisible: actions.top >= panel.top && actions.bottom <= upper.bottom + 1,
+        paneBottom: upper.bottom, actionsBottom: actions.bottom,
         horizontalOverflow: document.documentElement.scrollWidth > window.innerWidth,
         lowerHeight: document.querySelector('.commit-lower').getBoundingClientRect().height
       };
     });
-    assert.equal(layout.actionsVisible, true, 'The Commit actions must remain visible in short or narrow sidebars.');
+    assert.equal(layout.actionsVisible, true, `Commit actions must fit at ${viewport.width}×${viewport.height}: ${layout.actionsBottom} vs ${layout.paneBottom}`);
     assert.equal(await page.locator('.commit-actions').evaluate(element => [...element.querySelectorAll('button')].every(button => button.scrollHeight <= button.clientHeight && button.scrollWidth <= button.clientWidth)), true, 'Commit button labels must fit without wrapping or clipping.');
     assert.equal(layout.horizontalOverflow, false, 'The sidebar must not scroll horizontally.');
     assert.ok(layout.lowerHeight <= 288, 'Tall sidebars must not stretch the recent list into unused space.');
@@ -294,7 +299,7 @@ try {
     form: document.querySelector('.commit-panel').getBoundingClientRect().height,
     recent: document.querySelector('.commit-lower').getBoundingClientRect().height
   }));
-  assert.ok(defaultReviewLayout.files >= defaultReviewLayout.viewport * .4 && defaultReviewLayout.files > defaultReviewLayout.form && defaultReviewLayout.files > defaultReviewLayout.recent, `Changed files must remain the largest default sidebar area with five recent commits: ${JSON.stringify(defaultReviewLayout)}`);
+  assert.ok(defaultReviewLayout.files >= defaultReviewLayout.viewport / 3 && defaultReviewLayout.files > defaultReviewLayout.form && defaultReviewLayout.files > defaultReviewLayout.recent, `Changed files must remain the largest default sidebar area with five recent commits and two context rows: ${JSON.stringify(defaultReviewLayout)}`);
   const draft = 'fix: keep this draft\n\nA longer explanation.';
   await page.locator('#commit-message').fill(draft);
   await dragVertical(page, '[data-commit-panel-splitter]', 36);

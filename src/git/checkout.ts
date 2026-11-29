@@ -10,6 +10,23 @@ export interface WorktreeSummary {
   prunable?: string;
 }
 
+/** A branch registration blocks checkout even when its directory cannot be opened. */
+export interface OccupiedWorktree {
+  path: string;
+  status: 'live' | 'prunable' | 'missing' | 'unavailable';
+  /** Undefined means not locked; an empty string means locked without a reason. */
+  locked?: string;
+  prunable?: string;
+}
+
+export function occupiedWorktreeDetails(worktree: OccupiedWorktree): string {
+  const locked = worktree.locked === undefined ? '' : `\nLocked${worktree.locked ? `: ${worktree.locked}` : '.'}`;
+  const state = worktree.status === 'live' ? 'Open that worktree to work on this branch.'
+    : worktree.status === 'prunable' ? `Git marks this registration prunable${worktree.prunable ? `: ${worktree.prunable}` : '.'}`
+    : worktree.status === 'missing' ? 'The registered directory is missing.' : 'The registered directory could not be verified as this worktree.';
+  return `Registered worktree:\n${worktree.path}${locked}\n${state}${worktree.status === 'live' ? '' : '\nReview the registration in Worktrees before trying again. No automatic cleanup was performed.'}`;
+}
+
 export interface WorktreeDirectoryIdentity {
   path: string;
   device: number;
@@ -105,7 +122,10 @@ export type CheckoutIssue = 'worktree-occupied' | 'operation-in-progress' | 'bra
   | 'changes-blocked' | 'checkout-completed-with-error' | 'checkout-incomplete' | 'git-error';
 
 export class CheckoutError extends Error {
+  /** Only set when the occupied registration has a verified checkout to open. */
   worktreePath?: string;
+  occupiedWorktree?: OccupiedWorktree;
+  targetBranch?: string;
   stashHash?: string;
   actualBranch?: string;
   constructor(readonly code: CheckoutIssue, message: string, readonly details = message) {

@@ -6,18 +6,16 @@ import { createHash } from 'node:crypto';
 import { ChangelistStore } from './ChangelistStore';
 import { parsePorcelainV2 } from './statusParser';
 import { GitWorkflows } from './GitWorkflows';
-import { CheckoutError, GitCommandError, WorktreeCreationError, WorktreeRemovalError, parseWorktrees, sameWorktreePath,
-  type WorktreeSummary, type WorktreeCreationPlan, type WorktreeDirectoryIdentity, type WorktreeRepositoryIdentity,
+import { CheckoutError, GitCommandError, WorktreeCreationError, WorktreeRemovalError, occupiedWorktreeDetails, parseWorktrees, sameWorktreePath,
+  type OccupiedWorktree, type WorktreeSummary, type WorktreeCreationPlan, type WorktreeDirectoryIdentity, type WorktreeRepositoryIdentity,
   type WorktreeRemovalPlan, type WorktreeRemovalResult } from './checkout';
-import type { BranchSummary, CommitDetails, CommitFile, CommitSummary, GitRef, LineBlame, PullStrategy, PushPreview, RepositorySnapshot } from './types';
+import type { BranchSummary, CommitDetails, CommitFile, CommitSummary, GitRef, LineBlame, PushPreview, RepositorySnapshot } from './types';
+import { fetchErrorCode, isDirtyIntegrationError, SyncError, type SyncPhase, type SyncStrategy } from './syncRecovery';
 
 const execFileAsync = promisify(execFile);
-
-export function pullArgs(strategy: PullStrategy): string[] {
-  if (strategy === 'merge') return ['pull', '--no-rebase'];
-  if (strategy === 'rebase') return ['pull', '--rebase'];
-  return ['pull', '--ff-only'];
-}
+// Keep all lookups and writes in these two operations scoped to one upstream.
+const exactFetchOptions = ['--atomic', '--no-tags', '--no-prune', '--no-prune-tags', '--no-recurse-submodules',
+  '--no-write-fetch-head', '--no-auto-maintenance', '--no-write-commit-graph', '--refmap='];
 
 export class GitClient {
   private store?: ChangelistStore;
@@ -80,9 +78,12 @@ export class GitClient {
       this.getRemotes(),
       this.getWorktrees()
     ]);
+    const occupancies = await this.worktreeOccupancies(worktrees, topLevel.replace(/\r?\n$/, ''));
     for (const branch of branches) {
-      const occupied = !branch.remote && worktrees.find(tree => tree.branch === branch.name && !sameWorktreePath(tree.path, topLevel.replace(/\r?\n$/, '')));
-      if (occupied) branch.worktreePath = occupied.path;
+      const occupied = !branch.remote && occupancies.get(branch.name);
+      if (!occupied) continue;
+      branch.occupiedWorktree = occupied;
+      if (occupied.status === 'live') branch.worktreePath = occupied.path;
     }
     const parsed = parsePorcelainV2(statusOutput);
     // Use the same opaque repository identity as every host request and response.
@@ -146,7 +147,7 @@ export class GitClient {
     return commits;
   }
 
-  private async getBranches(): Promise<BranchSummary[]> {
+  async getBranches(): Promise<BranchSummary[]> {
     const output = await this.run([
       'for-each-ref',
       '--format=%(refname)\t%(refname:short)\t%(HEAD)\t%(upstream:short)\t%(upstream:trackshort)\t%(objectname)\t%(upstream:track)',
@@ -470,6 +471,66 @@ export class GitClient {
     return parseWorktrees(await this.run(['worktree', 'list', '--porcelain', '-z']));
   }
 
+  /** Re-read the registration of an exact local branch outside the current worktree. */
+  async getOccupiedWorktree(branch: string): Promise<OccupiedWorktree | undefined> {
+    const [worktrees, currentRoot] = await Promise.all([this.getWorktrees(), this.run(['rev-parse', '--show-toplevel'])]);
+    return (await this.worktreeOccupancies(worktrees, currentRoot.replace(/\r?\n$/, ''), branch)).get(branch);
+  }
+
+  private async worktreeOccupancies(worktrees: WorktreeSummary[], currentRoot: string, branch?: string): Promise<Map<string, OccupiedWorktree>> {
+    const registered = worktrees.filter(tree => tree.branch && (branch === undefined || tree.branch === branch) &&
+      !sameWorktreePath(tree.path, currentRoot));
+    const occupancies = new Map<string, OccupiedWorktree>();
+    if (!registered.length) return occupancies;
+
+    const currentDirectory = await fs.realpath(currentRoot).catch(() => currentRoot);
+    let commonDirectory: Promise<WorktreeDirectoryIdentity | undefined> | undefined;
+    const getCommonDirectory = () => commonDirectory ??= this.run(['rev-parse', '--path-format=absolute', '--git-common-dir'])
+      .then(value => GitClient.directoryIdentity(value.replace(/\r?\n$/, ''))).catch(() => undefined);
+    const verified = await Promise.all(registered.map(async tree => ({ tree,
+      occupied: await this.classifyWorktreeOccupancy(tree, tree === worktrees[0], currentDirectory, getCommonDirectory)
+    })));
+    for (const { tree, occupied } of verified) {
+      if (!tree.branch || !occupied) continue;
+      // Git allows forced duplicate registrations. Prefer a usable destination.
+      const prior = occupancies.get(tree.branch);
+      if (!prior || (prior.status !== 'live' && occupied.status === 'live')) occupancies.set(tree.branch, occupied);
+    }
+    return occupancies;
+  }
+
+  private async classifyWorktreeOccupancy(tree: WorktreeSummary, primary: boolean, currentDirectory: string,
+    getCommonDirectory: () => Promise<WorktreeDirectoryIdentity | undefined>): Promise<OccupiedWorktree | undefined> {
+    const occupied: OccupiedWorktree = { path: tree.path, status: 'unavailable' };
+    if (tree.locked !== undefined) occupied.locked = tree.locked;
+    if (tree.prunable !== undefined) return { ...occupied, status: 'prunable', prunable: tree.prunable };
+    let directory: WorktreeDirectoryIdentity;
+    try { directory = await GitClient.directoryIdentity(tree.path); }
+    catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      return code === 'ENOENT' || code === 'ENOTDIR' ? { ...occupied, status: 'missing' } : occupied;
+    }
+    try {
+      const common = await getCommonDirectory();
+      if (!common) return occupied;
+      const target = new GitClient(directory.path);
+      const [repository, ref] = await Promise.all([target.worktreeRepositoryIdentity(), target.run(['symbolic-ref', '-q', 'HEAD'])]);
+      if (!sameWorktreePath(repository.sourceRoot, directory.path) ||
+          !GitClient.sameDirectory({ path: repository.commonDir, device: repository.commonDevice, inode: repository.commonInode }, common) ||
+          ref.replace(/\r?\n$/, '') !== `refs/heads/${tree.branch}`) return occupied;
+      const gitDir = repository.sourceGitDir;
+      if (primary) {
+        if (!GitClient.sameDirectory(gitDir, common)) return occupied;
+      } else {
+        if (!sameWorktreePath(path.dirname(gitDir.path), path.join(common.path, 'worktrees'))) return occupied;
+        await GitClient.verifyWorktreePointers(directory, gitDir, tree.path);
+      }
+      // A replacement path pointing to the current checkout is not proof that
+      // this registration is current. Exclude aliases only after verification.
+      return sameWorktreePath(directory.path, currentDirectory) ? undefined : { ...occupied, status: 'live' };
+    } catch { return occupied; }
+  }
+
   private async localWorktreeBranches(): Promise<Array<{ name: string; oid: string }>> {
     const output = await this.run(['for-each-ref', '--format=%(refname)%09%(objectname)', 'refs/heads']);
     return output.split('\n').filter(Boolean).map(line => {
@@ -654,16 +715,18 @@ export class GitClient {
     return worktree;
   }
 
-  private static async verifyWorktreePointers(directory: WorktreeDirectoryIdentity, gitDir: WorktreeDirectoryIdentity): Promise<void> {
+  private static async verifyWorktreePointers(directory: WorktreeDirectoryIdentity, gitDir: WorktreeDirectoryIdentity, registeredPath?: string): Promise<void> {
     const forward = path.join(directory.path, '.git');
     const backward = path.join(gitDir.path, 'gitdir');
     if (!(await fs.lstat(forward)).isFile() || !(await fs.lstat(backward)).isFile()) {
       throw new WorktreeRemovalError('The worktree registration does not match its directory.');
     }
     const [gitFile, backpointer] = await Promise.all([fs.readFile(forward, 'utf8'), fs.readFile(backward, 'utf8')]);
+    const registeredGitFile = path.resolve(gitDir.path, backpointer.replace(/\r?\n$/, ''));
     if (!gitFile.startsWith('gitdir: ') || !backpointer ||
+        (registeredPath !== undefined && !sameWorktreePath(registeredGitFile, path.join(registeredPath, '.git'))) ||
         !sameWorktreePath(await fs.realpath(path.resolve(directory.path, gitFile.slice(8).replace(/\r?\n$/, ''))), gitDir.path) ||
-        !sameWorktreePath(await fs.realpath(path.resolve(gitDir.path, backpointer.replace(/\r?\n$/, ''))), forward)) {
+        !sameWorktreePath(await fs.realpath(registeredGitFile), forward)) {
       throw new WorktreeRemovalError('The worktree registration does not match its directory.');
     }
   }
@@ -781,20 +844,24 @@ export class GitClient {
     const localName = remote ? branchName.slice(branchName.indexOf('/') + 1) : branchName;
     const local = branches.find(branch => !branch.remote && branch.name === localName);
     if (remote && local && local.upstream !== branchName) throw new CheckoutError('tracking-conflict', `${localName} already exists and tracks a different branch. Choose its local branch explicitly.`);
-    const [worktrees, currentRoot] = await Promise.all([this.getWorktrees(), this.run(['rev-parse', '--show-toplevel'])]);
-    const occupied = worktrees.find(tree => tree.branch === localName && !sameWorktreePath(tree.path, currentRoot.replace(/\r?\n$/, '')));
-    if (occupied) {
-      const error = new CheckoutError('worktree-occupied', `${localName} is already open in another worktree.`,
-        `${localName} is used by worktree at:\n${occupied.path}\nOpen that worktree to work on this branch. No changes were stashed.`);
-      error.worktreePath = occupied.path;
-      throw error;
-    }
+    const occupied = await this.getOccupiedWorktree(localName);
+    if (occupied) throw this.occupiedCheckoutError(localName, occupied, 'No changes were stashed.');
     return { branch: localName, oid: (local || target).oid!, args: remote && !local
       ? ['switch', '--track', '-c', localName, branchName] : ['switch', localName] };
   }
 
   async checkCheckout(branchName: string, remote: boolean): Promise<void> {
     await this.checkoutPlan(branchName, remote);
+  }
+
+  private occupiedCheckoutError(branch: string, occupied: OccupiedWorktree, detail: string): CheckoutError {
+    const error = new CheckoutError('worktree-occupied', occupied.status === 'live'
+      ? `${branch} is already open in another worktree.`
+      : `${branch} is registered to another worktree that cannot be opened.`, `${occupiedWorktreeDetails(occupied)}\n${detail}`);
+    error.targetBranch = branch;
+    error.occupiedWorktree = occupied;
+    if (occupied.status === 'live') error.worktreePath = occupied.path;
+    return error;
   }
 
   private async switchAndVerify(args: string[], expectedBranch: string | undefined, expectedOid: string, stashHash?: string): Promise<void> {
@@ -814,12 +881,14 @@ export class GitClient {
       error = new CheckoutError('checkout-completed-with-error', `Now on ${expectedBranch || expectedOid.slice(0, 8)}, but Git reported a checkout error.`,
         `The target was reached. A post-checkout hook or another checkout step reported an error. Review the details before retrying.\n${detail}`);
     } else {
-      const [operation, worktrees, currentRoot] = await Promise.all([this.workflows.operationState().catch(() => undefined), this.getWorktrees().catch(() => []), this.run(['rev-parse', '--show-toplevel']).catch(() => this.workspaceRoot)]);
-      const occupied = expectedBranch && worktrees.find(tree => tree.branch === expectedBranch && !sameWorktreePath(tree.path, currentRoot.replace(/\r?\n$/, '')));
+      const [operation, occupied] = await Promise.all([
+        this.workflows.operationState().catch(() => undefined),
+        expectedBranch ? this.getOccupiedWorktree(expectedBranch).catch(() => undefined) : undefined
+      ]);
       const changesBlocked = commandError instanceof GitCommandError && /would be overwritten|local changes|untracked working tree files/i.test(commandError.stderr);
-      error = new CheckoutError(occupied ? 'worktree-occupied' : operation ? 'operation-in-progress' : changesBlocked ? 'changes-blocked' : commandError ? 'git-error' : 'checkout-incomplete',
-        occupied ? `${expectedBranch} is already open in another worktree.` : operation ? `Finish the current ${operation.kind} before switching branches.` : changesBlocked ? 'Local files prevent switching branches. Review or save your changes.' : `Could not switch to ${expectedBranch || expectedOid.slice(0, 8)}.`, detail);
-      if (occupied) error.worktreePath = occupied.path;
+      error = occupied && expectedBranch ? this.occupiedCheckoutError(expectedBranch, occupied, detail)
+        : new CheckoutError(operation ? 'operation-in-progress' : changesBlocked ? 'changes-blocked' : commandError ? 'git-error' : 'checkout-incomplete',
+          operation ? `Finish the current ${operation.kind} before switching branches.` : changesBlocked ? 'Local files prevent switching branches. Review or save your changes.' : `Could not switch to ${expectedBranch || expectedOid.slice(0, 8)}.`, detail);
     }
     error.actualBranch = branch || (oid ? 'Detached HEAD' : 'Unknown (unable to read HEAD)');
     if (stashHash) {
@@ -909,51 +978,281 @@ export class GitClient {
       ? { timeout: 30000, env: { GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'Never' } }
       : {});
   }
-  async pull(strategy: PullStrategy = 'ff-only'): Promise<void> { await this.run(pullArgs(strategy)); }
 
-  async setUpstream(remoteBranch: string): Promise<void> {
-    const branch = (await this.run(['symbolic-ref', '--quiet', '--short', 'HEAD']).catch(() => '')).trim();
-    if (!branch) throw new Error('Switch to a local branch before setting an upstream.');
+  private runSync(args: string[]): Promise<string> {
+    // Only transport/overwrite errors lacking a structured Git status use text fallback.
+    return this.run(args, undefined, { env: { LC_ALL: 'C', LANG: 'C', LANGUAGE: 'C' } });
+  }
+
+  private async syncSymbolicRef(ref: string): Promise<string> {
+    try { return (await this.runSync(['symbolic-ref', '--quiet', '--no-recurse', ref])).trim(); }
+    catch (error) {
+      if (error instanceof GitCommandError && error.exitCode === 1) return '';
+      throw error;
+    }
+  }
+
+  private syncCurrentRef(): Promise<string> { return this.syncSymbolicRef('HEAD'); }
+
+  private async syncHeadMatches(ref: string, oid: string): Promise<boolean> {
+    const [currentRef, currentOid, symbolicBranch] = await Promise.all([
+      this.syncCurrentRef(), this.runSync(['rev-parse', '--verify', '--quiet', 'HEAD']).catch((error: unknown) => {
+        if (!oid && error instanceof GitCommandError && error.exitCode === 1) return '';
+        throw error;
+      }), this.syncSymbolicRef(ref)
+    ]);
+    return currentRef === ref && currentOid.trim() === oid && !symbolicBranch;
+  }
+
+  private async syncTracking(ref: string, allowUnborn = false): Promise<{ oid: string; trackingRef: string; remote: string; sourceRef: string; upstream: string }> {
+    const output = await this.runSync(['for-each-ref', '--format=%(refname)%09%(objectname)%09%(upstream)%09%(upstream:remotename)%09%(upstream:remoteref)', ref]);
+    const [, oid = '', mappedTracking = '', mappedRemote = '', mappedSource = ''] = output.split(/\r?\n/).map(line => line.split('\t')).find(row => row[0] === ref) || [];
+    let [trackingRef, remote, sourceRef] = [mappedTracking, mappedRemote, mappedSource];
+    if (allowUnborn && !oid) {
+      // An empty clone may have configured upstream even before refs/heads exists.
+      const branch = ref.slice('refs/heads/'.length);
+      const [remotes, sources] = await Promise.all([this.syncConfig(`branch.${branch}.remote`), this.syncConfig(`branch.${branch}.merge`)]);
+      remote = remotes.at(-1) || '';
+      sourceRef = sources.length === 1 ? sources[0]! : '';
+      if (sourceRef.startsWith('refs/heads/') && remote) {
+        trackingRef = remote === '.' ? sourceRef : (await this.syncConfig(`remote.${remote}.fetch`))
+          .map(refspec => this.syncMappedDestination(refspec, sourceRef)).find(Boolean) || '';
+      }
+    }
+    const upstream = trackingRef.startsWith('refs/remotes/') ? trackingRef.slice('refs/remotes/'.length)
+      : trackingRef.startsWith('refs/heads/') ? trackingRef.slice('refs/heads/'.length) : trackingRef;
+    return { oid, trackingRef, remote, sourceRef, upstream };
+  }
+
+  private async syncConfig(key: string): Promise<string[]> {
+    const output = await this.runSync(['config', '--null', '--get-all', key]).catch((error: unknown) => {
+      if (error instanceof GitCommandError && error.exitCode === 1) return '';
+      throw error;
+    });
+    return output.split('\0').slice(0, -1);
+  }
+
+  private async syncHasSingleUpstream(branch: string, sourceRef: string): Promise<boolean> {
+    if (!sourceRef.startsWith('refs/heads/')) return false;
+    const [configured, ...more] = await this.syncConfig(`branch.${branch}.merge`);
+    return configured === sourceRef && !more.length;
+  }
+
+  private async syncCounts(localOid: string, upstreamOid: string): Promise<{ ahead: number; behind: number }> {
+    const [ahead, behind] = (await this.runSync(['rev-list', '--left-right', '--count', `${localOid}...${upstreamOid}`])).trim().split(/\s+/).map(Number);
+    if (ahead === undefined || behind === undefined || !Number.isSafeInteger(ahead) || !Number.isSafeInteger(behind)) throw new Error('Could not compare branch history.');
+    return { ahead, behind };
+  }
+
+  private syncMappedDestination(refspec: string, sourceRef: string): string | undefined {
+    const [source = '', destination] = refspec.replace(/^\+/, '').split(':');
+    if (!destination || source.startsWith('^')) return undefined;
+    const star = source.indexOf('*');
+    if (star < 0) return source === sourceRef ? destination : undefined;
+    const prefix = source.slice(0, star);
+    const suffix = source.slice(star + 1);
+    if (!sourceRef.startsWith(prefix) || !sourceRef.endsWith(suffix) || sourceRef.length < prefix.length + suffix.length) return undefined;
+    return destination.replace('*', () => sourceRef.slice(prefix.length, sourceRef.length - suffix.length));
+  }
+
+  private async syncFetch(remote: string, sourceRef: string, trackingRef: string): Promise<void> {
+    const mapping = (await this.syncConfig(`remote.${remote}.fetch`)).find(refspec => this.syncMappedDestination(refspec, sourceRef) === trackingRef);
+    // Honor the configured rewrite policy for this remote-tracking ref only; no local branch is forced.
+    await this.runSync(['fetch', ...exactFetchOptions, '--', remote, `${mapping?.startsWith('+') ? '+' : ''}${sourceRef}:${trackingRef}`]);
+  }
+
+  private async syncWouldOverwriteUntracked(touchedPaths: () => Promise<string>): Promise<boolean> {
+    // Rebase and Git's special unborn-HEAD merge can overwrite ignored files.
+    const files = (await this.runSync(['ls-files', '--others', '--directory', '--no-empty-directory', '-z'])).split('\0').filter(Boolean);
+    if (!files.length) return false;
+    const [touchedOutput, ignoreCase] = await Promise.all([
+      touchedPaths(),
+      this.runSync(['config', '--type=bool', '--get', 'core.ignoreCase']).catch((error: unknown) => {
+        if (error instanceof GitCommandError && error.exitCode === 1) return '';
+        throw error;
+      })
+    ]);
+    const normalize = (file: string) => process.platform === 'win32' || ignoreCase.trim() === 'true' ? file.toLowerCase() : file;
+    const touched = new Set(touchedOutput.split('\0').filter(Boolean).map(normalize));
+    const parents = new Set<string>();
+    for (const file of touched) for (let slash = file.indexOf('/'); slash >= 0; slash = file.indexOf('/', slash + 1)) parents.add(file.slice(0, slash));
+    return files.some(entry => {
+      const file = normalize(entry.replace(/\/$/, ''));
+      if (touched.has(file) || parents.has(file)) return true;
+      for (let slash = file.indexOf('/'); slash >= 0; slash = file.indexOf('/', slash + 1)) if (touched.has(file.slice(0, slash))) return true;
+      return false;
+    });
+  }
+
+  async pull(strategy: SyncStrategy = 'ff-only', expectedBranch?: string): Promise<void> {
+    let branch = 'Detached HEAD';
+    let phase: SyncPhase = 'preflight';
+    let fetched = false;
+    let remote: string | undefined;
+    let upstream: string | undefined;
+    let sourceRef = '';
+    let counts: { ahead: number; behind: number } | undefined;
+    const issue = (code: SyncError['code'], message: string, gitError?: GitCommandError) =>
+      new SyncError(code, message, { operation: 'pull', phase, branch, strategy, remote, upstream, fetched, ...counts }, gitError);
+    try {
+      const ref = await this.syncCurrentRef();
+      const onLocalBranch = ref.startsWith('refs/heads/');
+      if (onLocalBranch) branch = ref.slice('refs/heads/'.length);
+      if (expectedBranch !== undefined && expectedBranch !== (onLocalBranch ? branch : '(detached)')) {
+        throw issue('unknown', 'The checked-out branch changed. Refresh and review Pull for the current branch.');
+      }
+      const operation = await this.workflows.operationState();
+      if (operation) throw issue(operation.files.length ? 'conflict' : 'operation-in-progress', 'Finish the current Git operation before pulling.');
+      if (!ref.startsWith('refs/heads/')) throw issue('no-upstream', 'Switch to a local branch before pulling.');
+      const tracking = await this.syncTracking(ref, true);
+      ({ sourceRef } = tracking);
+      remote = tracking.remote || undefined;
+      upstream = tracking.upstream || undefined;
+      const validTracking = remote === '.' ? tracking.trackingRef === sourceRef : tracking.trackingRef.startsWith('refs/remotes/');
+      if (!remote || !validTracking || !(await this.syncHasSingleUpstream(branch, sourceRef))) {
+        throw issue('no-upstream', `Branch ${branch} has no single configured upstream. Set its tracking branch first.`);
+      }
+      if (await this.syncSymbolicRef(ref) || await this.syncSymbolicRef(tracking.trackingRef)) {
+        throw issue('unknown', 'The branch or its upstream points through a symbolic ref. Review its tracking configuration before pulling.');
+      }
+      if ((strategy === 'rebase' || !tracking.oid) && await this.runSync(['status', '--porcelain=v2', '-z', '--untracked-files=no'])) {
+        throw issue('dirty-worktree', 'Tracked changes prevent Pull. Review or save your changes before pulling.');
+      }
+      // Remember the old fork before refreshing the tracking ref; otherwise a
+      // remote rewrite can replay commits that previously came from upstream.
+      const fork = strategy === 'rebase' && tracking.oid ? (await this.runSync(['merge-base', '--fork-point', tracking.trackingRef, tracking.oid])
+        .catch((error: unknown) => { if (error instanceof GitCommandError && [1, 128].includes(Number(error.exitCode))) return ''; throw error; })).trim() : '';
+      if (remote !== '.') {
+        phase = 'fetch';
+        await this.syncFetch(remote, sourceRef, tracking.trackingRef);
+        fetched = true;
+      } else {
+        const target = await this.syncTracking(sourceRef);
+        if (!target.oid) throw issue('upstream-deleted', `Upstream ${upstream} no longer exists.`);
+      }
+      phase = 'integration';
+      if (await this.syncSymbolicRef(tracking.trackingRef)) throw issue('unknown', 'The upstream became a symbolic ref during Pull. Review its configuration before retrying.');
+      const nextOid = (await this.runSync(['rev-parse', '--verify', `${tracking.trackingRef}^{commit}`])).trim();
+      const currentTracking = await this.syncTracking(ref, true);
+      if (currentTracking.oid !== tracking.oid || currentTracking.remote !== remote || currentTracking.sourceRef !== sourceRef ||
+          currentTracking.trackingRef !== tracking.trackingRef || !(await this.syncHasSingleUpstream(branch, sourceRef))) {
+        throw issue('unknown', 'The current branch or its upstream changed during Pull. Refresh and review before retrying.');
+      }
+      counts = tracking.oid ? await this.syncCounts(tracking.oid, nextOid) : undefined;
+      const replayFrom = strategy === 'rebase' && counts?.ahead && (counts.behind || (fork && fork !== nextOid)) ? fork || nextOid : undefined;
+      const unsafeRebase = replayFrom && await this.syncWouldOverwriteUntracked(async () => {
+        const [incoming, replayed] = await Promise.all([
+          this.runSync(['diff', '--name-only', '-z', '--no-renames', tracking.oid, nextOid, '--']),
+          this.runSync(['log', '-m', '--format=', '--name-only', '-z', '--no-renames', `${replayFrom}..${tracking.oid}`, '--'])
+        ]);
+        return `${incoming}\0${replayed}`;
+      });
+      const unsafeInitialCheckout = !tracking.oid && await this.syncWouldOverwriteUntracked(() => this.runSync(['ls-tree', '-r', '--name-only', '-z', nextOid]));
+      if (unsafeRebase || unsafeInitialCheckout) throw issue('dirty-worktree', 'Untracked or ignored files could be overwritten. Review or move the files before retrying.');
+      if (!(await this.syncHeadMatches(ref, tracking.oid))) throw issue('unknown', 'The checkout changed during Pull. Refresh before retrying.');
+      if (strategy === 'ff-only' && counts?.ahead && counts.behind) throw issue('diverged', `${branch} and ${upstream} have diverged. Review their commits before merging or rebasing.`);
+      if (replayFrom) await this.runSync(['-c', 'rebase.updateRefs=false', 'rebase', '--no-fork-point', '--no-autostash', '--onto', nextOid, replayFrom]);
+      else await this.runSync(['merge', strategy === 'merge' ? '--ff' : '--ff-only', '--commit', '--no-squash', '--no-edit',
+        '--no-autostash', '--no-overwrite-ignore', '--', nextOid]);
+    } catch (error) {
+      if (error instanceof SyncError) throw error;
+      const gitError = error instanceof GitCommandError ? error : undefined;
+      if (phase === 'fetch' && gitError) {
+        const code = fetchErrorCode(gitError, sourceRef);
+        throw issue(code, code === 'upstream-deleted' ? `Upstream ${upstream} no longer exists on ${remote}.`
+          : code === 'authentication' ? `Git could not authenticate with ${remote}.`
+          : code === 'network' ? `Git could not reach ${remote}.`
+          : `Git could not fetch ${upstream}.`, gitError);
+      }
+      if (phase === 'integration') {
+        const operation = await this.workflows.operationState().catch(() => undefined);
+        if (operation) throw issue(operation.files.length ? 'conflict' : 'operation-in-progress',
+          operation.files.length ? `Pull stopped with ${operation.kind} conflicts. Resolve them or abort the operation.`
+            : `Git left a ${operation.kind} operation in progress. Review it before retrying.`, gitError);
+        if (gitError && isDirtyIntegrationError(gitError)) throw issue('dirty-worktree', 'Local files prevent Pull. Review or save your changes.', gitError);
+      }
+      throw issue('unknown', phase === 'preflight' ? 'Could not verify the branch or its upstream before pulling.'
+        : 'Pull did not finish as expected. Review the current Git state before retrying.', gitError);
+    }
+  }
+
+  async setUpstream(remoteBranch: string, targetBranch?: string): Promise<void> {
+    const branch = targetBranch ?? (await this.run(['symbolic-ref', '--quiet', '--short', 'HEAD']).catch(() => '')).trim();
     const known = await this.getBranches();
+    if (!branch || !known.some(candidate => !candidate.remote && candidate.name === branch)) throw new Error('Choose an existing local branch before setting an upstream.');
     if (!known.some((candidate) => candidate.remote && candidate.name === remoteBranch)) {
       throw new Error('The selected remote branch is no longer available. Fetch and try again.');
     }
     await this.run(['branch', `--set-upstream-to=refs/remotes/${remoteBranch}`, branch]);
   }
 
-  /** Update one non-current local branch without switching HEAD or touching the worktree. */
+  /** Update one non-current local branch without switching HEAD or touching its worktree. */
   async updateLocalBranch(branch: string): Promise<void> {
     const ref = `refs/heads/${branch}`;
-    const oldOid = (await this.run(['show-ref', '--verify', '--hash', ref]).catch(() => '')).trim();
-    if (!oldOid) throw new Error(`Local branch ${branch} no longer exists. Refresh and try again.`);
-    const current = (await this.run(['symbolic-ref', '--quiet', 'HEAD']).catch(() => '')).trim();
-    if (current === ref) throw new Error('Use Pull to update the checked-out branch.');
-    const [remote, mergeRef, upstreamRef] = await Promise.all([
-      this.run(['config', '--get', `branch.${branch}.remote`]).catch(() => ''),
-      this.run(['config', '--get', `branch.${branch}.merge`]).catch(() => ''),
-      this.run(['rev-parse', '--symbolic-full-name', `${branch}@{upstream}`]).catch(() => '')
-    ]);
-    const remoteName = remote.trim();
-    const sourceRef = mergeRef.trim();
-    const trackingRef = upstreamRef.trim();
-    if (!remoteName || remoteName === '.' || !sourceRef.startsWith('refs/heads/') ||
-        !trackingRef.startsWith('refs/remotes/')) {
-      throw new Error(`Branch ${branch} has no remote upstream. Set its tracking branch first.`);
-    }
-    // Fetch only this upstream; other local branches and remote-tracking refs stay untouched.
-    await this.run(['fetch', '--no-tags', remoteName, `+${sourceRef}:${trackingRef}`]);
-    const nextOid = (await this.run(['rev-parse', '--verify', trackingRef])).trim();
-    if (nextOid === oldOid) return;
+    let phase: SyncPhase = 'preflight';
+    let fetched = false;
+    let remote: string | undefined;
+    let upstream: string | undefined;
+    let sourceRef = '';
+    let counts: { ahead: number; behind: number } | undefined;
+    const issue = (code: SyncError['code'], message: string, gitError?: GitCommandError, occupiedWorktree?: SyncError['occupiedWorktree']) =>
+      new SyncError(code, message, { operation: 'update', phase, branch, strategy: 'ff-only', remote, upstream, fetched, occupiedWorktree, ...counts }, gitError);
+    const checkWorktree = async () => {
+      if (await this.syncCurrentRef() === ref) throw issue('unknown', 'Use Pull to update the checked-out branch.');
+      const occupied = await this.getOccupiedWorktree(branch);
+      if (occupied) throw issue('checked-out-in-other-worktree', `${branch} is in use by another worktree. Update it there instead.`, undefined, occupied);
+    };
     try {
-      await this.run(['merge-base', '--is-ancestor', oldOid, nextOid]);
-    } catch {
-      throw new Error(`${branch} has local commits that diverge from ${trackingRef}. Review its history before updating.`);
+      const tracking = await this.syncTracking(ref);
+      if (!tracking.oid) throw issue('unknown', `Local branch ${branch} no longer exists. Refresh and try again.`);
+      ({ sourceRef } = tracking);
+      remote = tracking.remote || undefined;
+      upstream = tracking.upstream || undefined;
+      await checkWorktree();
+      if (!remote || remote === '.' || !tracking.trackingRef.startsWith('refs/remotes/') || !(await this.syncHasSingleUpstream(branch, sourceRef))) {
+        throw issue('no-upstream', `Branch ${branch} has no single remote upstream. Set its tracking branch first.`);
+      }
+      if (await this.syncSymbolicRef(ref) || await this.syncSymbolicRef(tracking.trackingRef)) {
+        throw issue('unknown', 'The branch or its upstream points through a symbolic ref. Review its tracking configuration before updating.');
+      }
+      phase = 'fetch';
+      await this.syncFetch(remote, sourceRef, tracking.trackingRef);
+      fetched = true;
+      phase = 'integration';
+      if (await this.syncSymbolicRef(tracking.trackingRef)) throw issue('unknown', 'The upstream became a symbolic ref during Update. Review its configuration before retrying.');
+      const nextOid = (await this.runSync(['rev-parse', '--verify', `${tracking.trackingRef}^{commit}`])).trim();
+      const current = await this.syncTracking(ref);
+      if (current.oid !== tracking.oid || current.remote !== remote || current.sourceRef !== sourceRef ||
+          current.trackingRef !== tracking.trackingRef || !(await this.syncHasSingleUpstream(branch, sourceRef))) {
+        throw issue('unknown', `${branch} or its upstream changed during the update. Refresh and try again.`);
+      }
+      counts = await this.syncCounts(tracking.oid, nextOid);
+      if (!counts.behind) return; // Same tip or already contains all fetched commits.
+      if (counts.ahead) throw issue('diverged', `${branch} and ${upstream} have diverged. Review their history before updating.`);
+      if (await this.syncSymbolicRef(ref)) throw issue('unknown', `${branch} became a symbolic ref during Update. Review it before retrying.`);
+      await checkWorktree();
+      // Pin the fetched commit. A ref-only fetch from this same repository has Git's
+      // native worktree/ref-lock checks and only permits a fast-forward (no force).
+      await this.runSync(['-c', 'protocol.file.allow=always', 'fetch', ...exactFetchOptions, '--', '.', `${nextOid}:${ref}`]);
+    } catch (error) {
+      if (error instanceof SyncError) throw error;
+      const gitError = error instanceof GitCommandError ? error : undefined;
+      if (phase === 'fetch' && gitError) {
+        const code = fetchErrorCode(gitError, sourceRef);
+        throw issue(code, code === 'upstream-deleted' ? `Upstream ${upstream} no longer exists on ${remote}.`
+          : code === 'authentication' ? `Git could not authenticate with ${remote}.`
+          : code === 'network' ? `Git could not reach ${remote}.`
+          : `Git could not fetch ${upstream}.`, gitError);
+      }
+      if (phase === 'integration' && gitError && /refusing to fetch into branch .* checked out at /i.test(gitError.stderr)) {
+        const current = await this.syncCurrentRef().catch(() => undefined);
+        if (current === ref) throw issue('unknown', 'Use Pull to update the checked-out branch.', gitError);
+        const occupied = await this.getOccupiedWorktree(branch).catch(() => undefined);
+        throw issue('checked-out-in-other-worktree', `${branch} is in use by another worktree. Review the worktree before retrying.`, gitError, occupied);
+      }
+      throw issue('unknown', phase === 'preflight' ? `Could not verify ${branch} or its upstream.`
+        : `Update did not finish as expected. Review ${branch} before retrying.`, gitError);
     }
-    if ((await this.run(['show-ref', '--verify', '--hash', ref])).trim() !== oldOid) {
-      throw new Error(`${branch} changed during the update. Refresh and try again.`);
-    }
-    // `branch -f` refuses a branch checked out in any worktree.
-    await this.run(['branch', '-f', branch, nextOid]);
   }
   private async getRemotes(): Promise<string[]> {
     return (await this.run(['remote'])).split('\n').filter(Boolean);

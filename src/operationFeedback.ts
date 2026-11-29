@@ -1,6 +1,9 @@
 import { CheckoutError, GitCommandError, WorktreeCreationError, WorktreeRemovalError } from './git/checkout';
 
-export type RecoveryAction = 'openWorktree' | 'stashes' | 'changes' | 'details' | 'copy' | 'refresh';
+import type { OccupiedWorktree } from './git/checkout';
+import { SyncError } from './git/syncRecovery';
+
+export type RecoveryAction = 'openWorktree' | 'reviewWorktree' | 'stashes' | 'changes' | 'details' | 'copy' | 'refresh' | 'retryFetch' | 'setUpstream' | 'viewBranch';
 export interface OperationFailure {
   id: number;
   root: string;
@@ -11,6 +14,11 @@ export interface OperationFailure {
   worktreePath?: string;
   stashHash?: string;
   actualBranch?: string;
+  targetBranch?: string;
+  upstream?: string;
+  explanation?: string;
+  occupiedWorktree?: OccupiedWorktree;
+  sync?: { code: SyncError['code']; phase: SyncError['phase']; fetched: boolean; ahead?: number; behind?: number };
 }
 
 export function redactGitDetail(text: string): string {
@@ -18,7 +26,32 @@ export function redactGitDetail(text: string): string {
     .replace(/([?&](?:access_token|token|password|key)=)[^\s&#]+/gi, '$1[redacted]');
 }
 
+function gitDetails(command: GitCommandError): string {
+  return `git ${command.args.join(' ')}\nExit: ${command.exitCode ?? 'unknown'}\n${command.stderr}\n${command.stdout}`;
+}
+
+function syncGuidance(error: SyncError): { explanation: string; actions: RecoveryAction[] } {
+  const worktree = error.occupiedWorktree;
+  switch (error.code) {
+    case 'no-upstream': return error.branch === 'Detached HEAD'
+      ? { explanation: 'Create or switch to a local branch before pulling.', actions: [] }
+      : { explanation: 'Choose the remote branch this local branch should track.', actions: ['setUpstream'] };
+    case 'upstream-deleted': return { explanation: 'The previously configured upstream was not found. Verify the branch on the remote, then choose a new upstream if needed.', actions: ['setUpstream'] };
+    case 'authentication': return { explanation: 'Check the credentials or permissions for this remote, then fetch again.', actions: ['retryFetch'] };
+    case 'network': return { explanation: 'Check your connection, VPN, or the remote address, then fetch again.', actions: ['retryFetch'] };
+    case 'dirty-worktree': return { explanation: 'Review or save your local changes before trying again. Kivo did not automatically stash them.', actions: ['changes'] };
+    case 'conflict': return { explanation: 'Open Changes to inspect conflicts and use the active operation’s Continue or Abort controls if available. Do not pull again while it is active.', actions: ['changes'] };
+    case 'operation-in-progress': return { explanation: 'Finish or abort the active Git operation before updating this worktree.', actions: ['changes'] };
+    case 'diverged': return { explanation: 'The local branch was not fast-forwarded. Review the branch history, then choose Merge or Rebase explicitly if appropriate.', actions: ['viewBranch'] };
+    case 'checked-out-in-other-worktree': return { explanation: worktree?.status === 'live' || error.worktreePath
+      ? 'Open the worktree that owns this branch to pull there, or review its changes here without switching branches.'
+      : 'The branch is still registered to this worktree, but its directory is unavailable. Check its location and refresh; Kivo does not remove the registration.', actions: [] };
+    default: return { explanation: error.phase === 'fetch' ? 'Check the Git log for the failing remote operation.' : 'Check the current branch and Git log before trying again.', actions: error.phase === 'fetch' ? ['retryFetch'] : [] };
+  }
+}
+
 export function operationFailure(error: unknown, context: { id: number; root: string; kind: string }): OperationFailure {
+  const sync = error instanceof SyncError ? error : undefined;
   const issue = error instanceof CheckoutError ? error : undefined;
   const creation = error instanceof WorktreeCreationError ? error : undefined;
   const removal = error instanceof WorktreeRemovalError ? error : undefined;
@@ -38,19 +71,38 @@ export function operationFailure(error: unknown, context: { id: number; root: st
       ...(removalState ? [`Registration: ${removalState.worktree?.path ?? 'none'}`, `Directory present: ${removalState.pathExists ? 'yes' : 'no'}`] : []),
       ...(removal.details !== removal.message ? [removal.details] : [])
     ].join('\n');
+  } else if (sync) {
+    details = [sync.message, `Phase: ${sync.phase}`, `Branch: ${sync.branch}`, ...(sync.upstream ? [`Upstream: ${sync.upstream}`] : []),
+      `Fetch completed: ${sync.fetched ? 'yes' : 'not confirmed'}`, ...(sync.gitError ? [gitDetails(sync.gitError)] : [])].join('\n');
   } else if (command) {
-    details = `git ${command.args.join(' ')}\nExit: ${command.exitCode ?? 'unknown'}\n${command.stderr}\n${command.stdout}`;
+    details = gitDetails(command);
   }
   const inspectedTree = creation?.pathExists !== false && creation?.created ? creation.created
     : removalState?.pathExists ? removalState.worktree : undefined;
-  const worktreePath = issue?.worktreePath || (inspectedTree && !inspectedTree.bare && inspectedTree.prunable === undefined ? inspectedTree.path : undefined);
+  const occupiedWorktree = issue?.occupiedWorktree || sync?.occupiedWorktree;
+  const worktreePath = occupiedWorktree?.path || issue?.worktreePath || sync?.worktreePath ||
+    (inspectedTree && !inspectedTree.bare && inspectedTree.prunable === undefined ? inspectedTree.path : undefined);
+  const targetBranch = issue?.targetBranch || sync?.branch;
+  const guidance = sync ? syncGuidance(sync) : occupiedWorktree ? {
+    explanation: occupiedWorktree.status === 'live'
+      ? 'The current window stays on its branch. Open the other worktree to continue, or review its changes here.'
+      : 'Git still has this worktree registered, but Kivo cannot open it. Check whether the directory was moved or disconnected, then refresh. Kivo will not remove it.',
+    actions: [] as RecoveryAction[]
+  } : undefined;
   const actions: RecoveryAction[] = [];
-  if (worktreePath) actions.push('openWorktree');
+  if (worktreePath && (!occupiedWorktree || occupiedWorktree.status === 'live')) actions.push('openWorktree');
+  if (worktreePath && targetBranch && (!occupiedWorktree || occupiedWorktree.status === 'live' || occupiedWorktree.status === 'prunable')) actions.push('reviewWorktree');
+  if (guidance) actions.push(...guidance.actions);
   if (issue?.stashHash) actions.push('stashes');
   if (issue?.code === 'changes-blocked' || issue?.code === 'operation-in-progress') actions.push('changes');
   actions.push('details', 'copy', 'refresh');
   return { ...context, title: redactGitDetail(issue ? message : (message.split('\n')[0] || '')).slice(0, 320), details: redactGitDetail(details), actions,
     ...(worktreePath ? { worktreePath } : {}),
+    ...(occupiedWorktree ? { occupiedWorktree } : {}),
+    ...(targetBranch ? { targetBranch } : {}),
+    ...(sync?.upstream ? { upstream: sync.upstream } : {}),
+    ...(guidance ? { explanation: guidance.explanation } : {}),
+    ...(sync ? { sync: { code: sync.code, phase: sync.phase, fetched: sync.fetched, ahead: sync.ahead, behind: sync.behind } } : {}),
     ...(issue?.stashHash ? { stashHash: issue.stashHash } : {}),
     ...(issue?.actualBranch ? { actualBranch: issue.actualBranch } : {}) };
 }
