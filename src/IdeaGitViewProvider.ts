@@ -246,8 +246,9 @@ export class IdeaGitViewProvider implements vscode.WebviewViewProvider, vscode.T
     try {
       const filePath = await this.workspaceRelativePath(uri);
       const client = await this.getClient();
-      const snapshot = await client.snapshot(this.commitLimit);
-      const change = snapshot.changes.find((candidate) => candidate.path === filePath);
+      const changes = await client.workingTreeChanges();
+      if (this.selectedWorkspace()?.uri.fsPath !== client.workspaceRoot) return;
+      const change = changes.find((candidate) => candidate.path === filePath);
       if (!change) {
         void vscode.window.showInformationMessage(`${IdeaGitViewProvider.productName}: ${filePath} has no working tree changes.`);
         return;
@@ -293,8 +294,10 @@ export class IdeaGitViewProvider implements vscode.WebviewViewProvider, vscode.T
   async showResourceInChanges(uri?: vscode.Uri): Promise<void> {
     try {
       const filePath = await this.workspaceRelativePath(uri);
-      const snapshot = await (await this.getClient()).snapshot(this.commitLimit);
-      if (!snapshot.changes.some((change) => change.path === filePath)) {
+      const client = await this.getClient();
+      const changes = await client.workingTreeChanges();
+      if (this.selectedWorkspace()?.uri.fsPath !== client.workspaceRoot) return;
+      if (!changes.some((change) => change.path === filePath)) {
         void vscode.window.showInformationMessage(`${IdeaGitViewProvider.productName}: ${filePath} has no working tree changes.`);
         return;
       }
@@ -1336,8 +1339,9 @@ export class IdeaGitViewProvider implements vscode.WebviewViewProvider, vscode.T
       throw new Error('Select changed files to roll back.');
     }
     const root = path.resolve(client.workspaceRoot);
-    const snapshot = await client.snapshot(this.commitLimit);
-    const changesByPath = new Map(snapshot.changes.map((change) => [change.path, change]));
+    const changes = await client.workingTreeChanges();
+    if (this.selectedWorkspace()?.uri.fsPath !== client.workspaceRoot) throw new Error('The selected repository changed. Select the files again.');
+    const changesByPath = new Map(changes.map((change) => [change.path, change]));
     const selected = uniquePaths.map((filePath) => {
       const change = changesByPath.get(filePath);
       if (!change) throw new Error(`The selected file is no longer changed: ${filePath}. Refresh and try again.`);
@@ -1372,8 +1376,8 @@ export class IdeaGitViewProvider implements vscode.WebviewViewProvider, vscode.T
     if (choice !== 'Rollback Files') return;
     await this.operation('rollback', `Rolling back ${selected.length} ${selected.length === 1 ? 'file' : 'files'}…`, async () => {
       if (this.selectedWorkspace()?.uri.fsPath !== client.workspaceRoot) throw new Error('The selected repository changed. Select the files again.');
-      const current = await client.snapshot(this.commitLimit);
-      const currentByPath = new Map(current.changes.map((change) => [change.path, change]));
+      const current = await client.workingTreeChanges();
+      const currentByPath = new Map(current.map((change) => [change.path, change]));
       for (const change of selected) {
         const latest = currentByPath.get(change.path);
         if (!latest || latest.kind !== change.kind || latest.indexStatus !== change.indexStatus ||

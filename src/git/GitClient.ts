@@ -9,7 +9,7 @@ import { GitWorkflows } from './GitWorkflows';
 import { CheckoutError, GitCommandError, WorktreeCreationError, WorktreeRemovalError, occupiedWorktreeDetails, parseWorktrees, sameWorktreePath,
   type OccupiedWorktree, type WorktreeSummary, type WorktreeCreationPlan, type WorktreeDirectoryIdentity, type WorktreeRepositoryIdentity,
   type WorktreeRemovalPlan, type WorktreeRemovalResult } from './checkout';
-import type { BranchSummary, CommitDetails, CommitFile, CommitSummary, GitRef, LineBlame, PushPreview, RepositorySnapshot } from './types';
+import type { BranchSummary, CommitDetails, CommitFile, CommitSummary, GitChange, GitRef, LineBlame, PushPreview, RepositorySnapshot } from './types';
 import { fetchErrorCode, isDirtyIntegrationError, SyncError, type SyncPhase, type SyncStrategy } from './syncRecovery';
 
 const execFileAsync = promisify(execFile);
@@ -61,9 +61,14 @@ export class GitClient {
     this.store = new ChangelistStore(gitDirectory);
   }
 
-  async changedFilesCount(): Promise<number> {
+  /** Fresh file status without reading refs, history, worktrees or changelists. */
+  async workingTreeChanges(): Promise<GitChange[]> {
     const output = await this.run(['status', '--porcelain=v2', '-z', '--untracked-files=all']);
-    return parsePorcelainV2(output).changes.length;
+    return parsePorcelainV2(output).changes;
+  }
+
+  async changedFilesCount(): Promise<number> {
+    return (await this.workingTreeChanges()).length;
   }
 
   async snapshot(commitLimit = 80, historyRef?: string): Promise<RepositorySnapshot> {
