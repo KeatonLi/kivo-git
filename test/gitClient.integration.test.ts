@@ -111,6 +111,26 @@ describe('GitClient integration', { timeout: 15_000 }, () => {
     }
   });
 
+  it('reads fresh file status without loading history or initializing changelist storage', async () => {
+    const root = await createRepository();
+    await git(root, ['mv', 'alpha.txt', 'renamed.txt']);
+    await fs.appendFile(path.join(root, 'renamed.txt'), 'also modified after staging\n');
+    await fs.rm(path.join(root, 'beta.txt'));
+    await fs.writeFile(path.join(root, 'untracked [1].txt'), 'new\n');
+    const client = new GitClient(root);
+
+    const changes = await client.workingTreeChanges();
+    expect(changes).toEqual(expect.arrayContaining([
+      expect.objectContaining({ path: 'renamed.txt', originalPath: 'alpha.txt', indexStatus: 'R', workingTreeStatus: 'M' }),
+      expect.objectContaining({ path: 'beta.txt', kind: 'deleted' }),
+      expect.objectContaining({ path: 'untracked [1].txt', kind: 'untracked' })
+    ]));
+    await expect(fs.access(path.join(root, '.git', 'ideagit'))).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(changes).toEqual((await client.snapshot()).changes);
+    await fs.writeFile(path.join(root, 'one more.txt'), 'fresh\n');
+    expect((await client.workingTreeChanges()).some(change => change.path === 'one more.txt')).toBe(true);
+  });
+
   it('counts changed files once, including staged renames and untracked files', async () => {
     const root = await createRepository();
     const client = new GitClient(root);

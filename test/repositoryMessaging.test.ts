@@ -122,3 +122,45 @@ describe('repository activity badge', () => {
     expect(provider.badgeCount).toBe(otherCount);
   });
 });
+
+describe('resource commands use fresh file status', () => {
+  const renamed = { path: 'renamed.txt', originalPath: 'old.txt', kind: 'renamed', indexStatus: 'R', workingTreeStatus: '.', staged: true };
+
+  function resourceHarness() {
+    const { provider, root, select } = harness();
+    const workingTreeChanges = vi.fn().mockResolvedValue([renamed]);
+    const snapshot = vi.fn().mockRejectedValue(new Error('History unavailable'));
+    provider.getClient.mockResolvedValue({ workspaceRoot: root, workingTreeChanges, snapshot });
+    provider.workspaceRelativePath = vi.fn().mockResolvedValue(renamed.path);
+    provider.openDiff = vi.fn();
+    provider.showChanges = vi.fn();
+    provider.deliverPendingNavigation = vi.fn();
+    return { provider, root, select, workingTreeChanges, snapshot };
+  }
+
+  it('opens the renamed file diff and reveals the file even when history is unavailable', async () => {
+    const { provider, workingTreeChanges, snapshot } = resourceHarness();
+    await provider.openResourceDiff();
+    expect(provider.openDiff).toHaveBeenCalledWith('renamed.txt', 'old.txt', 'renamed', false, 'R');
+    await provider.showResourceInChanges();
+    expect(provider.showChanges).toHaveBeenCalledOnce();
+    expect(provider.pendingChangesReveal).toBe('renamed.txt');
+    expect(provider.deliverPendingNavigation).toHaveBeenCalledWith('changes');
+    expect(workingTreeChanges).toHaveBeenCalledTimes(2);
+    expect(snapshot).not.toHaveBeenCalled();
+  });
+
+  it.each(['openResourceDiff', 'showResourceInChanges'])('drops %s when the repository changes during status', async (command) => {
+    const { provider, root, select, workingTreeChanges } = resourceHarness();
+    let finish!: (changes: typeof renamed[]) => void;
+    workingTreeChanges.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const call = provider[command]();
+    await Promise.resolve();
+    await Promise.resolve();
+    select(`${root}-other`);
+    finish([renamed]);
+    await call;
+    expect(provider.openDiff).not.toHaveBeenCalled();
+    expect(provider.showChanges).not.toHaveBeenCalled();
+  });
+});
