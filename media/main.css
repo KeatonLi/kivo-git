@@ -248,6 +248,7 @@ button:disabled { cursor: default !important; }
 .detail-kicker { color: var(--muted); font-size: 9px; font-weight: 700; letter-spacing: .58px; }
 .commit-files > .detail-kicker b { color: var(--vscode-foreground); font-weight: 600; }
 .commit-file { width: 100%; display: flex; align-items: center; gap: 6px; min-height: 24px; padding: 3px 5px; border-radius: var(--radius-sm); background: transparent; text-align: left; cursor: pointer; }
+.commit-file[aria-current="true"] { background: var(--vscode-list-inactiveSelectionBackground, var(--vscode-list-hoverBackground)); }
 .commit-file:hover, .commit-file:focus-visible { outline: none; background: var(--vscode-list-hoverBackground); }
 .commit-file-name { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .commit-file .status { flex: 0 0 13px; width: 13px; margin-left: auto; font-size: 9px; }

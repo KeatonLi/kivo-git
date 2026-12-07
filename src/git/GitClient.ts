@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import path from 'node:path';
+import os from 'node:os';
 import { promises as fs } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { ChangelistStore } from './ChangelistStore';
@@ -410,12 +411,10 @@ export class GitClient {
     await this.store!.move(paths, listId);
   }
 
-  async commit(message: string, paths: string[], expected?: { branch: string; head?: string }): Promise<string | undefined> {
-    if (typeof message !== 'string' || !Array.isArray(paths) || paths.some((file) => typeof file !== 'string' || !file || file.includes('\0'))) {
+  private async commitSelection(paths: string[], expected?: { branch: string; head?: string }) {
+    if (!Array.isArray(paths) || paths.some((file) => typeof file !== 'string' || !file || file.includes('\0'))) {
       throw new Error('Invalid commit selection. Refresh and select the files again.');
     }
-    const trimmed = message.trim();
-    if (!trimmed) throw new Error('Write a commit message first.');
     if (!paths.length) throw new Error('Select at least one changed file.');
     const before = parsePorcelainV2(await this.run(['status', '--porcelain=v2', '--branch', '--no-ahead-behind', '-z', '--untracked-files=all']));
     if (expected && (before.branch !== expected.branch || before.headOid !== expected.head)) {
@@ -426,12 +425,76 @@ export class GitClient {
     if (changes.some((change) => change.kind === 'conflict')) throw new Error('Resolve merge conflicts before committing.');
     const selected = [...new Set(paths)].map((file) => {
       const change = byPath.get(file);
-      if (!change) throw new Error(`The selected file is no longer changed: ${file}. Refresh and try again.`);
+      if (!change) throw new Error(`The selected file is no longer changed: ${file}. Review the selected files again.`);
       return change;
     });
     const untracked = selected.filter((change) => change.kind === 'untracked').map((change) => change.path);
     const commitPaths = [...new Set(selected.flatMap((change) => change.originalPath && change.indexStatus === 'R'
       ? [change.originalPath, change.path] : [change.path]))];
+    return { before, untracked, commitPaths };
+  }
+
+  private async reviewedContentFingerprint(commitPaths: string[]): Promise<string> {
+    // Materialize Git's selected whole-file state (blob IDs + modes, including
+    // filters, gitlinks, deletions and renames) without changing the real index.
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'kivo-commit-review-'));
+    const index = path.join(dir, 'index');
+    const objects = path.join(dir, 'objects');
+    try {
+      const [source, sourceObjects] = (await this.run(['rev-parse', '--git-path', 'index', '--git-path', 'objects'])).replace(/\r?\n$/, '').split(/\r?\n/);
+      if (!source || !sourceObjects) throw new Error('Could not locate the repository index for review.');
+      await fs.mkdir(objects);
+      // Preview blobs are temporary too. Allow existing objects to be read but
+      // do not put files from an abandoned review in the repository object store.
+      const alternate = path.resolve(this.workspaceRoot, sourceObjects);
+      const quoted = alternate.includes(path.delimiter) || alternate.startsWith('"') ? JSON.stringify(alternate) : alternate;
+      const options = { env: { GIT_INDEX_FILE: index, GIT_OBJECT_DIRECTORY: objects,
+        GIT_ALTERNATE_OBJECT_DIRECTORIES: [quoted, process.env.GIT_ALTERNATE_OBJECT_DIRECTORIES].filter(Boolean).join(path.delimiter) } };
+      await fs.copyFile(path.resolve(this.workspaceRoot, source), index).catch(error => {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      });
+      const ordered = [...commitPaths].sort();
+      const entries = await this.run(['--literal-pathspecs', 'ls-files', '-z', '--', ...ordered], undefined, options);
+      const indexed = new Set(entries.split('\0'));
+      const present = await Promise.all(ordered.map(async file => indexed.has(file) || fs.lstat(path.join(this.workspaceRoot, file)).then(() => true, error => {
+        if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return false;
+        throw error;
+      })));
+      // An already staged deletion (including a renamed file's old path) is
+      // absent on disk and in the index, but is part of the reviewed scope.
+      const toStage = ordered.filter((_, index) => present[index]);
+      // A selected file already tracked in the real index may match an ignore rule.
+      if (toStage.length) await this.run(['-c', 'core.splitIndex=false', '--literal-pathspecs', 'add', '--force', '--all', '--', ...toStage], undefined, options);
+      const stage = await this.run(['--literal-pathspecs', 'ls-files', '--stage', '-z', '--', ...ordered], undefined, options);
+      return createHash('sha256').update(JSON.stringify(ordered)).update('\0').update(stage).digest('hex');
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true, maxRetries: 3 });
+    }
+  }
+
+  async captureCommitReview(paths: string[], expected: { branch: string; head?: string }): Promise<string> {
+    const { commitPaths } = await this.commitSelection(paths, expected);
+    return this.reviewedContentFingerprint(commitPaths);
+  }
+
+  async commit(message: string, paths: string[], expected?: { branch: string; head?: string; review?: string; beforeWrite?: () => void }): Promise<string | undefined> {
+    if (typeof message !== 'string') throw new Error('Invalid commit message.');
+    const trimmed = message.trim();
+    if (!trimmed) throw new Error('Write a commit message first.');
+    const { before, untracked, commitPaths } = await this.commitSelection(paths, expected);
+    if (expected?.review) {
+      if (await this.reviewedContentFingerprint(commitPaths) !== expected.review) {
+        throw new Error('Selected files changed after review. Review their diffs again before committing.');
+      }
+      // Git's filters can take time. Do not begin changing the real index if
+      // an external checkout happened while producing the temporary snapshot.
+      const current = parsePorcelainV2(await this.run(['--literal-pathspecs', 'status', '--porcelain=v2', '--branch',
+        '--no-ahead-behind', '-z', '--untracked-files=no', '--', ...commitPaths]));
+      if (current.branch !== expected.branch || current.headOid !== expected.head) {
+        throw new Error('The current branch or HEAD changed. Review the selected files and try again.');
+      }
+    }
+    expected?.beforeWrite?.();
     let added = false;
     try {
       if (untracked.length) {
@@ -1306,6 +1369,64 @@ Files ignored by Git may not appear in Changes. Back up any such local files bef
   }
 
   async pushBranchPreview(branch: string, selectedRemote?: string): Promise<PushPreview> {
+    return this.buildPushPreview(branch, selectedRemote);
+  }
+
+  private async reviewedPushRoute(expected: PushPreview): Promise<string> {
+    const target = await this.pushTarget(expected.branch).catch(() => undefined);
+    if (!target || target.targetBranch !== expected.targetBranch || !target.remotes.includes(expected.remote)
+        || (!target.setUpstream && target.remote !== expected.remote)) {
+      throw new Error('The reviewed branch or tracking destination changed. Open Push again to choose a destination.');
+    }
+    const urls = (await this.run(['remote', 'get-url', '--push', '--all', expected.remote])).trim().split('\n').filter(Boolean);
+    if (urls.length !== 1 || !expected.destinationId
+        || createHash('sha256').update(urls[0]!).digest('hex') !== expected.destinationId) {
+      throw new Error('The reviewed remote destination changed. Open Push again to verify the destination.');
+    }
+    return urls[0]!;
+  }
+
+  /**
+   * Refresh the exact server-side destination from the prior review, not HEAD,
+   * the remote's fetch URL, configured refspecs, or every remote. Objects may
+   * enter the local object database; no refs, index or working files are changed.
+   */
+  async refreshPushReview(expected: PushPreview): Promise<PushPreview> {
+    const pushUrl = await this.reviewedPushRoute(expected);
+    const ref = `refs/heads/${expected.targetBranch}`;
+    const readTip = async () => (await this.runSync(['ls-remote', '--heads', '--', pushUrl, ref]))
+      .split('\n').find(line => line.split('\t')[1] === ref)?.split('\t')[0] || '';
+    let oid: string;
+    try {
+      oid = await readTip();
+      if (oid && !(await this.run(['cat-file', '-e', `${oid}^{commit}`]).then(() => true).catch(() => false))) {
+        await this.runSync(['fetch', ...exactFetchOptions, '--', pushUrl, ref]);
+        if (await readTip() !== oid) throw new Error('The destination moved while fetching. Fetch and review it again.');
+        await this.run(['cat-file', '-e', `${oid}^{commit}`]);
+      }
+    } catch (error) {
+      // The literal push URL can contain embedded credentials. Keep transport
+      // errors here scoped to the remote name and don't relay the raw command.
+      if (error instanceof GitCommandError) throw new Error(`Could not fetch ${expected.remote}/${expected.targetBranch}. Check the remote connection and permissions.`);
+      throw error;
+    }
+    if (!oid && !expected.publish) {
+      throw new Error(`The reviewed remote branch ${expected.remote}/${expected.targetBranch} no longer exists. Open Push again before publishing it.`);
+    }
+    const preview = await this.buildPushPreview(expected.branch, expected.remote, { oid });
+    if (preview.targetBranch !== expected.targetBranch || preview.destinationId !== expected.destinationId) {
+      throw new Error('The reviewed remote destination changed. Open Push again to verify the destination.');
+    }
+    await this.reviewedPushRoute(expected);
+    return preview;
+  }
+
+  async pushRefreshedReview(expected: PushPreview): Promise<void> {
+    const current = await this.refreshPushReview(expected);
+    await this.performPush(current, expected);
+  }
+
+  private async buildPushPreview(branch: string, selectedRemote?: string, refreshed?: { oid: string }): Promise<PushPreview> {
     const target = await this.pushTarget(branch);
     const remoteName = selectedRemote || target.remote;
     if (!remoteName) throw new Error('Choose a remote to publish this branch.');
@@ -1325,8 +1446,8 @@ Files ignored by Git may not appear in Changes. Back up any such local files bef
     if (urls.length !== 1) throw new Error('This remote has multiple push URLs. Choose a remote with a single push destination.');
     const head = headOutput.trim();
     const destinationId = createHash('sha256').update(urls[0]!).digest('hex');
-    let upstreamOid = cachedOid.trim();
-    if (target.setUpstream || !upstreamOid) {
+    let upstreamOid = refreshed?.oid ?? cachedOid.trim();
+    if (!refreshed && (target.setUpstream || !upstreamOid)) {
       // Inspect the push URL: a same-name server branch can exist even without
       // a local tracking ref. Fetch its objects without setting local tracking.
       const remoteRef = await this.run(['ls-remote', '--heads', '--', urls[0]!, targetRef]);

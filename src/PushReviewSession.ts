@@ -9,6 +9,7 @@ export interface PendingPushReview {
   branch?: string;
   afterCommit: boolean;
   rejection?: string;
+  refreshed?: boolean;
 }
 
 /** Keep the reviewed Git refs on the host; the webview only returns a one-use ID. */

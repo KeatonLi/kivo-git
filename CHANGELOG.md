@@ -1,9 +1,13 @@
 # Changelog
 
-## Unreleased
+## 0.7.2 - 2026-12-08
 
+- Recheck the selected files before creating a reviewed commit; changes to the selected contents require another review without clearing the draft.
+- Keep your place when opening native diffs from Commit or History, and move between History files with the keyboard.
+- Fetch and reopen a rejected Push review for the same branch, remote, and target without automatically retrying the push.
 - Refuse to switch branches or revisions when Git would overwrite a local ignored file.
 - When a stash saves some changes but leaves other changes behind, show the remaining paths and open the exact saved stash without applying it.
+- Open a different commit’s details at the top without resetting your reading position when the same commit refreshes.
 
 ## 0.7.1 - 2026-12-07
 

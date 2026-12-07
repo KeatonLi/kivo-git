@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
-const clipboard = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
-vi.mock('vscode', () => ({ window: { showErrorMessage: vi.fn() }, env: { clipboard: { writeText: clipboard } } }));
+const { clipboard, textDocuments } = vi.hoisted(() => ({ clipboard: vi.fn().mockResolvedValue(undefined), textDocuments: [] as unknown[] }));
+vi.mock('vscode', () => ({ window: { showErrorMessage: vi.fn() }, env: { clipboard: { writeText: clipboard } }, workspace: { textDocuments } }));
 
 import { IdeaGitViewProvider } from '../src/IdeaGitViewProvider';
 
@@ -34,6 +34,31 @@ describe('repository workflow message routing', () => {
     expect(provider.commitAndPush).not.toHaveBeenCalled();
     expect(post).toHaveBeenCalledTimes(2);
     expect(post).toHaveBeenCalledWith('changes', expect.objectContaining({ type: 'notice', phase: 'error' }));
+  });
+  it('captures and passes a review fingerprint, but not if the selection has unsaved editor changes', async () => {
+    const { provider, root, post } = harness();
+    const head = 'a'.repeat(40), review = 'b'.repeat(64), file = 'file.txt';
+    const commit = vi.fn(async (_message, _paths, target) => { target.beforeWrite(); return head; });
+    const captureCommitReview = vi.fn().mockResolvedValue(review);
+    provider.lastSnapshot = { root, branch: 'main', headOid: head };
+    provider.getClient.mockResolvedValue({ workspaceRoot: root, captureCommitReview, commit });
+    provider.operation = vi.fn(async (_kind, _label, callback) => callback());
+    const capture = { type: 'captureCommitReview', root, branch: 'main', head, paths: [file], requestId: 42 };
+    const confirmation = { type: 'commit', root, branch: 'main', head, paths: [file], message: 'draft' };
+    await provider.handle('changes', capture);
+    expect(captureCommitReview).toHaveBeenCalledWith([file], { branch: 'main', head });
+    expect(post).toHaveBeenLastCalledWith('changes', expect.objectContaining({ type: 'commitReviewCaptured', requestId: 42, review }));
+    await provider.handle('changes', confirmation);
+    expect(commit).not.toHaveBeenCalled();
+    await provider.handle('changes', { ...confirmation, review });
+    expect(commit).toHaveBeenCalledWith('draft', [file], expect.objectContaining({ branch: 'main', head, review }));
+    const { default: path } = await import('node:path');
+    textDocuments.push({ isDirty: true, uri: { scheme: 'file', fsPath: path.join(root, file) } });
+    try {
+      await provider.handle('changes', capture);
+      expect(post).toHaveBeenLastCalledWith('changes', expect.objectContaining({ type: 'commitReviewCaptured', error: expect.stringContaining('Save the selected') }));
+      expect(captureCommitReview).toHaveBeenCalledOnce();
+    } finally { textDocuments.length = 0; }
   });
   it.each([4, 40, 64])('copies a valid %i-character commit ID from the History view', async (length) => {
     const { provider, post } = harness();

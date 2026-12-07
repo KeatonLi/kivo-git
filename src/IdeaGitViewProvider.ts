@@ -8,7 +8,7 @@ import { FileIconThemeResolver, type WebviewFileIcon } from './FileIconThemeReso
 import { GitClient } from './git/GitClient';
 import type { CherryPickPreview, CommitDetails, PullStrategy, RepositorySnapshot, WorkflowFile, WorktreeSummary } from './git/types';
 import { SnapshotCoordinator } from './SnapshotCoordinator';
-import { PushReviewSession } from './PushReviewSession';
+import { PushReviewSession, type PendingPushReview } from './PushReviewSession';
 import { WorktreeReviewController, type WorktreeReviewMessage } from './WorktreeReviewController';
 import { isMessageAllowedOnSurface, KivoViewTypes, type KivoSurface, surfaceForViewType } from './viewLayout';
 
@@ -50,7 +50,8 @@ type WebviewMessage = WorktreeReviewMessage
   | { type: 'showBranchHistory'; branch: string }
   | { type: 'revealInExplorer'; path: string }
   | { type: 'openCommitDiff'; hash: string; path: string; originalPath?: string; kind?: string }
-  | { type: 'commit' | 'commitAndPush'; root: string; branch: string; head?: string; message: string; paths: string[] }
+  | { type: 'captureCommitReview'; root: string; branch: string; head?: string; requestId: number; paths: string[] }
+  | { type: 'commit' | 'commitAndPush'; root: string; branch: string; head?: string; message: string; paths: string[]; review: string }
   | { type: 'reuseCommitMessage'; draft: string }
   | { type: 'configureGitIdentity' }
   | { type: 'configureUpstream'; root?: string; branch?: string }
@@ -989,6 +990,20 @@ export class IdeaGitViewProvider implements vscode.WebviewViewProvider, vscode.T
           if (answer === 'Abort Operation' && this.selectedWorkspace()?.uri.fsPath === client.workspaceRoot) await this.operation('conflict', 'Aborting Git operation…', () => client.workflows.finishOperation(message.token, 'abort'), 'Git operation aborted', false, surface);
           return;
         }
+        case 'captureCommitReview': {
+          const { root, branch, head, paths, requestId } = message;
+          let review: string | undefined;
+          let error: string | undefined;
+          try {
+            if (root !== client.workspaceRoot || this.selectedWorkspace()?.uri.fsPath !== root || !branch) {
+              throw new Error('Repository changed. Review the selected files again.');
+            }
+            this.requireSavedCommitFiles(root, paths);
+            review = await client.captureCommitReview(paths, { branch, head });
+          } catch (failure) { error = this.errorText(failure); }
+          await this.postToView(surface, { type: 'commitReviewCaptured', root, requestId, review, error });
+          return;
+        }
         case 'commit':
         case 'commitAndPush': {
           if (message.root !== client.workspaceRoot || this.selectedWorkspace()?.uri.fsPath !== client.workspaceRoot) {
@@ -1003,8 +1018,17 @@ export class IdeaGitViewProvider implements vscode.WebviewViewProvider, vscode.T
             await this.refresh(true);
             return;
           }
+          if (typeof message.review !== 'string' || !/^[0-9a-f]{64}$/.test(message.review)) {
+            await this.postToView(surface, { type: 'notice', phase: 'error', message: 'Reopen the review before committing these files.' });
+            return;
+          }
           let oid: string | undefined;
-          const committed = await this.operation('commit', 'Creating commit…', async () => oid = await client.commit(message.message, message.paths, target), 'Commit created locally', true, surface, target);
+          const committed = await this.operation('commit', 'Creating commit…', async () => oid = await client.commit(message.message, message.paths, {
+            ...target, review: message.review, beforeWrite: () => {
+              if (this.selectedWorkspace()?.uri.fsPath !== root) throw new Error('Repository changed. Reopen the commit review.');
+              this.requireSavedCommitFiles(root, message.paths);
+            }
+          }), 'Commit created locally', true, surface, target);
           if (committed && oid && message.type === 'commitAndPush') await this.reviewPushAfterCommit(client, surface, { ...target, head: oid });
           return;
         }
@@ -1092,6 +1116,10 @@ export class IdeaGitViewProvider implements vscode.WebviewViewProvider, vscode.T
       }
     } catch (error) {
       const detail = this.errorText(error);
+      if (message.type === 'captureCommitReview') {
+        await this.postToView(surface, { type: 'commitReviewCaptured', root: message.root, requestId: message.requestId, error: detail });
+        return;
+      }
       if (message.type === 'workflowRequest' && Number.isSafeInteger(message.requestId) && message.requestId >= 0) {
         await this.postToView(surface, { type: 'workflowResult', root: message.root, requestId: message.requestId, error: detail });
       }
@@ -1290,12 +1318,12 @@ export class IdeaGitViewProvider implements vscode.WebviewViewProvider, vscode.T
     await this.postToView(surface, { type: 'pushReviewClosed', id: review.id });
     if (message.choice === 'cancel') return;
     if (this.selectedWorkspace()?.uri.fsPath !== client.workspaceRoot) return;
-    if (message.choice === 'fetch') { await this.fetchAndReview(client, surface); return; }
+    if (message.choice === 'fetch') { await this.fetchAndReview(client, review); return; }
     if (review.preview.behind || review.rejection) return;
     const { preview, branch } = review;
     const destination = `${preview.remote}/${preview.targetBranch}`;
     const target = { root: client.workspaceRoot, branch: preview.branch, head: preview.head, destination };
-    const pushed = await this.operation('push', preview.publish ? 'Publishing branch…' : 'Pushing…', () => branch ? client.pushBranch(branch, preview) : client.push(preview), preview.setUpstream ? `Tracking ${destination}` : 'Push complete', false, surface, target);
+    const pushed = await this.operation('push', preview.publish ? 'Publishing branch…' : 'Pushing…', () => review.refreshed ? client.pushRefreshedReview(preview) : branch ? client.pushBranch(branch, preview) : client.push(preview), preview.setUpstream ? `Tracking ${destination}` : 'Push complete', false, surface, target);
     if (!pushed && /rejected|non-fast-forward|fetch first|failed to push/i.test(this.syncError || '')) {
       if (this.selectedWorkspace()?.uri.fsPath !== client.workspaceRoot) return;
       const rejected = this.pushReview.open({ ...review, rejection: 'The remote rejected this push. Fetch the latest commits and review the branch before pushing again.' });
@@ -1303,10 +1331,19 @@ export class IdeaGitViewProvider implements vscode.WebviewViewProvider, vscode.T
     }
   }
 
-  private async fetchAndReview(client: GitClient, surface: KivoSurface): Promise<void> {
-    if (await this.operation('fetch', 'Fetching remote updates…', () => client.fetch(), 'Remote updates fetched', false, surface)) {
-      await this.showLog();
-    }
+  private async fetchAndReview(client: GitClient, review: PendingPushReview): Promise<void> {
+    if (this.pushReview.current || this.operationRunning || this.selectedWorkspace()?.uri.fsPath !== review.root) return;
+    const request = ++this.pushPreviewRequestId;
+    const generation = this.syncGeneration;
+    const destination = `${review.preview.remote}/${review.preview.targetBranch}`;
+    let preview: PendingPushReview['preview'] | undefined;
+    const fetched = await this.operation('fetch', `Fetching ${destination} for review…`, async () => {
+      preview = await client.refreshPushReview(review.preview);
+    }, `Refreshed ${destination} for review`, false, review.surface, { root: review.root, branch: review.preview.branch });
+    if (!fetched || !preview || request !== this.pushPreviewRequestId || generation !== this.syncGeneration
+        || this.selectedWorkspace()?.uri.fsPath !== review.root || this.pushReview.current) return;
+    const reopened = this.pushReview.open({ ...review, preview, refreshed: true, rejection: undefined });
+    await this.postToView(review.surface, { type: 'pushReview', ...reopened });
   }
 
   private async moveFileToChangelist(client: GitClient, filePath: string): Promise<void> {
@@ -1712,6 +1749,17 @@ export class IdeaGitViewProvider implements vscode.WebviewViewProvider, vscode.T
         if (kind === 'checkout' || kind === 'branch') this.repositoryEmitter.fire();
         this.coordinator.endWrite();
       }
+    }
+  }
+
+  private requireSavedCommitFiles(root: string, paths: string[]): void {
+    if (!Array.isArray(paths) || paths.some(file => typeof file !== 'string')) {
+      throw new Error('Invalid commit selection. Refresh and select the files again.');
+    }
+    const normalized = (file: string) => process.platform === 'win32' ? path.resolve(file).toLowerCase() : path.resolve(file);
+    const selected = new Set(paths.map(file => normalized(path.join(root, file))));
+    if (vscode.workspace?.textDocuments?.some(document => document.isDirty && document.uri.scheme === 'file' && selected.has(normalized(document.uri.fsPath)))) {
+      throw new Error('Save the selected file edits in VS Code, then reopen the commit review.');
     }
   }
 
