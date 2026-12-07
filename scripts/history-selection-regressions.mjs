@@ -129,6 +129,31 @@ export async function verifyHistorySelection(page, openSurface) {
       await page.evaluate(() => emit({ type: 'snapshot', payload: { ...fixture, root: '/workspace/another-repo' } }));
       assert.equal(await page.locator('.workflow-dialog').count(), 0, 'Switching repositories must close the old preview.');
     }],
+    ['a different commit starts at the top of its details without rewinding the same commit', async () => {
+      await openSurface('surface=history');
+      const hashes = await page.evaluate(() => {
+        for (const [index, commit] of fixture.commits.slice(0, 2).entries()) {
+          // Keep metadata scrollable even before changed files arrive.
+          commit.subject = `Commit ${index + 1}: ${'Long commit metadata '.repeat(60)}`;
+          commit.paths = [`file-${index}.txt`];
+        }
+        emit({ type: 'snapshot', payload: fixture });
+        return fixture.commits.slice(0, 2).map(commit => commit.hash);
+      });
+      const metadata = page.locator('#kivo-log-details .commit-metadata');
+      const readTop = () => metadata.evaluate(panel => panel.scrollTop);
+      await row(page, hashes[0]).click();
+      await page.locator('[data-commit-file="file-0.txt"]').waitFor();
+      await metadata.evaluate(panel => { panel.scrollTop = 235; });
+      const before = await readTop();
+      assert.ok(before > 150, 'The first commit metadata scrolls.');
+      await page.evaluate(() => emit({ type: 'snapshot', payload: { ...fixture, ahead: 4 } }));
+      assert.equal(await readTop(), before, 'Refreshing the same commit keeps its reading position.');
+
+      await row(page, hashes[1]).click();
+      await page.locator('[data-commit-file="file-1.txt"]').waitFor();
+      assert.equal(await readTop(), 0, 'A different commit shows its subject from the beginning.');
+    }],
     ['selection survives refresh and virtual scrolling, and clears with filters or a repository switch', async () => {
       await openSurface('surface=history');
       await page.evaluate(() => {

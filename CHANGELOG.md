@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Open a different commit’s details at the top without resetting your reading position when the same commit refreshes.
+
 ## 0.7.1 - 2026-12-07
 
 - Keep History rows visible when a saved scroll position is clamped or the repository refreshes during a fast scroll.

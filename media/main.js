@@ -951,6 +951,7 @@ function patchApp(html) {
   target.innerHTML = html;
   const graphList = app.querySelector('[data-graph-list]');
   const sameRepository = app.querySelector('[data-root]')?.dataset.root === ui.snapshot?.root;
+  const detailChanged = !sameRepository || (app.querySelector('#kivo-log-details')?.dataset.detailCommit || '') !== (ui.selectedCommitHash || '');
   const focusedCommit = sameRepository && document.activeElement?.closest('[data-commit]')?.dataset.commit;
   const reading = sameRepository ? ['#kivo-commit-changes', '#kivo-recent-list'].map(selector => {
     const list = app.querySelector(selector);
@@ -968,6 +969,14 @@ function patchApp(html) {
     }
   }
   patchNode(app, target, pool);
+  if (detailChanged) {
+    // Reused DOM keeps scroll on refresh, but a different commit is a new read.
+    const detail = app.querySelector('#kivo-log-details');
+    if (detail) {
+      detail.scrollTop = 0;
+      for (const pane of detail.querySelectorAll('.commit-metadata, .commit-files-panel')) pane.scrollTop = 0;
+    }
+  }
   revealSurfaces(previousSurfaces);
   if (focusedCommit && document.activeElement === document.body) {
     const row = app.querySelector(`[data-commit="${CSS.escape(focusedCommit)}"]`);
@@ -2143,11 +2152,11 @@ function renderCommitDetails(s) {
   const commit = graphCommits().find(item => item.hash === ui.selectedCommitHash)
     || s.commits.find(item => item.hash === ui.selectedCommitHash) || details;
   if (!commit) {
-    return `<aside class="commit-detail commit-detail-empty" id="kivo-log-details" aria-label="Commit details">${toolbar}<div class="inline-empty" role="${ui.commitDetailsError ? 'alert' : 'status'}">${ui.commitDetailsError ? `${escapeHtml(ui.commitDetailsError)} <button data-action="retry-commit">Retry</button>` : `${icon('loading', 'codicon-modifier-spin')} Loading commit details…`}</div></aside>`;
+    return `<aside class="commit-detail commit-detail-empty" id="kivo-log-details" data-detail-commit="${escapeHtml(ui.selectedCommitHash)}" aria-label="Commit details">${toolbar}<div class="inline-empty" role="${ui.commitDetailsError ? 'alert' : 'status'}">${ui.commitDetailsError ? `${escapeHtml(ui.commitDetailsError)} <button data-action="retry-commit">Retry</button>` : `${icon('loading', 'codicon-modifier-spin')} Loading commit details…`}</div></aside>`;
   }
   const metadataHeight = Math.round(Math.max(COMMIT_METADATA_MIN_HEIGHT, ui.commitMetadataHeight));
   const body = commitDetailBody(details?.body, commit.subject);
-  return `<aside class="commit-detail" id="kivo-log-details" aria-label="Commit details" style="--commit-metadata-height:${metadataHeight}px">
+  return `<aside class="commit-detail" id="kivo-log-details" data-detail-commit="${escapeHtml(ui.selectedCommitHash)}" aria-label="Commit details" style="--commit-metadata-height:${metadataHeight}px">
     ${toolbar}
     <div class="commit-metadata" tabindex="0" aria-label="Commit metadata">
       <h3 class="commit-detail-head"><strong title="${escapeHtml(commit.subject)}">${escapeHtml(commit.subject)}</strong></h3>
