@@ -330,7 +330,10 @@ async function verifyFilterDisclosure(page, openSurface) {
 }
 
 async function verifyHistoryDensity(page, openSurface) {
-  const { head } = await openDenseHistory(page, openSurface);
+  const { head, inspected } = await openDenseHistory(page, openSurface);
+  // Leave the auto-selected HEAD before replacing its fixture details. Clicking
+  // an already selected commit can otherwise reuse its first details response.
+  await page.locator(`[data-commit="${inspected}"]`).click();
   await page.setViewportSize({ width: 1080, height: 480 });
   const branch = 'feature/20261125-keaton';
   const worktree = '/workspace/integration-linked';
