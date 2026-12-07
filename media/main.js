@@ -625,6 +625,8 @@ function restoreGraphScroll(scrollTop) {
   const list = app.querySelector('[data-graph-list]');
   if (list && Math.abs(list.scrollTop - scrollTop) > .5) list.scrollTop = scrollTop;
   ui.graphScrollTop = list?.scrollTop ?? scrollTop;
+  // A clamped restore can leave the range stale without emitting a scroll event.
+  if (list) scheduleGraphWindow(list);
 }
 
 function requestMoreHistory(scrollTop) {
@@ -704,23 +706,25 @@ function bindGraphViewport() {
 function onGraphScroll(event) {
   const list = event.currentTarget;
   const scrollTop = list.scrollTop;
-  const changed = scrollTop !== ui.graphScrollTop;
   ui.graphScrollTop = scrollTop;
-  if (changed) {
-    if (!graphScrollFrame) {
-      graphScrollFrame = requestAnimationFrame(() => {
-        graphScrollFrame = undefined;
-        if (!list.isConnected) return;
-        ui.graphScrollTop = list.scrollTop;
-        const range = graphRenderWindow(graphCommits());
-        const rendered = list.querySelector('[data-graph-window]');
-        if (rendered && (range.start !== Number(rendered.dataset.windowStart) || range.end !== Number(rendered.dataset.windowEnd))) render();
-      });
-    }
-  }
+  scheduleGraphWindow(list);
   if (list.scrollHeight > list.clientHeight && scrollTop + list.clientHeight >= list.scrollHeight - GRAPH_BOTTOM_EPSILON) {
     requestMoreHistory(scrollTop);
   }
+}
+
+function scheduleGraphWindow(list) {
+  if (graphScrollFrame !== undefined) return;
+  graphScrollFrame = requestAnimationFrame(() => {
+    graphScrollFrame = undefined;
+    if (!list.isConnected) return;
+    // Read the live position, even when the model already has the same value.
+    ui.graphScrollTop = list.scrollTop;
+    const rendered = list.querySelector('[data-graph-window]');
+    if (!rendered) return;
+    const range = graphRenderWindow(graphCommits());
+    if (range.start !== Number(rendered.dataset.windowStart) || range.end !== Number(rendered.dataset.windowEnd)) render();
+  });
 }
 
 function reachableCommitHashes(commits, branch) {
@@ -970,7 +974,13 @@ function patchApp(html) {
     if (row && !row.closest('[inert]')) row.focus({ preventScroll: true });
   }
   // DOM changes must not rewind a newer wheel/trackpad position on a later frame.
-  if (graphList?.isConnected && Math.abs(graphList.scrollTop - ui.graphScrollTop) > .5) graphList.scrollTop = ui.graphScrollTop;
+  if (graphList?.isConnected && Math.abs(graphList.scrollTop - ui.graphScrollTop) > .5) {
+    graphList.scrollTop = ui.graphScrollTop;
+    if (Math.abs(graphList.scrollTop - ui.graphScrollTop) > .5) {
+      ui.graphScrollTop = graphList.scrollTop;
+      scheduleGraphWindow(graphList);
+    }
+  }
   for (const { list, top, anchor } of reading) {
     if (!list?.isConnected) continue;
     list.scrollTop = top;
@@ -997,9 +1007,14 @@ function patchApp(html) {
 
 function captureReadingAnchor(list, selector) {
   if (!list || list.scrollTop <= 0) return undefined;
-  const top = list.getBoundingClientRect().top;
-  const row = [...list.querySelectorAll(selector)].find(row => row.getBoundingClientRect().bottom > top + 1);
-  return row ? { key: row.dataset.path || row.dataset.hash, offset: row.getBoundingClientRect().top - top } : undefined;
+  const viewport = list.getBoundingClientRect();
+  for (const row of list.querySelectorAll(selector)) {
+    const bounds = row.getBoundingClientRect();
+    if (bounds.bottom > viewport.top + 1 && bounds.top < viewport.bottom) {
+      return { key: row.dataset.path || row.dataset.hash, offset: bounds.top - viewport.top };
+    }
+  }
+  return undefined;
 }
 
 function restoreReadingAnchor(list, anchor) {
@@ -4422,6 +4437,7 @@ window.addEventListener('message', (event) => {
       toast('Repository changed during review. Check the selected files again.', 'error');
     }
     const readingList = app.querySelector('[data-graph-list]');
+    const readingScrollTop = !ui.historyRefLoading ? readingList?.scrollTop : undefined;
     const historyAnchor = !ui.historyRefLoading ? captureReadingAnchor(readingList, '[data-hash]') : undefined;
     const previousRoot = ui.snapshot?.root;
     const previousBranch = ui.snapshot?.branch;
@@ -4444,9 +4460,12 @@ window.addEventListener('message', (event) => {
       ui.failure = message.payload.failure;
       ui.failureVersions.set(nextRoot, message.payload.failure.id);
     }
-    if (historyAnchor && previousRoot === nextRoot && previousBranch === message.payload.branch) {
-      const index = graphCommits().findIndex(commit => commit.hash === historyAnchor.key);
-      if (index >= 0) ui.graphScrollTop = Math.max(0, graphOffsets(graphCommits())[index] - historyAnchor.offset);
+    if (readingScrollTop !== undefined && previousRoot === nextRoot && previousBranch === message.payload.branch) {
+      const commits = graphCommits();
+      const index = historyAnchor ? commits.findIndex(commit => commit.hash === historyAnchor.key) : -1;
+      // A fast scrollbar jump can outrun the mounted rows; keep the live offset
+      // instead of anchoring to a row that was never visible.
+      ui.graphScrollTop = index >= 0 ? Math.max(0, graphOffsets(commits)[index] - historyAnchor.offset) : readingScrollTop;
     }
     if (ui.pushReview) {
       const p = ui.pushReview.preview;
