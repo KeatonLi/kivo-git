@@ -67,6 +67,75 @@ async function historyReadingPosition(page) {
   });
 }
 
+async function verifyHistoryViewportCoverage(page, openHistory) {
+  await page.setViewportSize({ width: 1100, height: 1030 });
+  await openHistory('surface=history');
+  await page.evaluate(() => {
+    const root = '/kivo-scroll-regression';
+    repositoryStates[root] = { graphScrollTop: 15000 };
+    const base = fixture.commits[0];
+    const commits = Array.from({ length: 160 }, (_, index) => ({
+      ...base,
+      hash: (index + 1).toString(16).padStart(40, '0'),
+      subject: `Scroll coverage commit ${index + 1}`,
+      refs: [], parents: [], lane: 0, incomingLanes: [], parentLanes: []
+    }));
+    window.__scrollCoverageFixture = { ...fixture, root, commits, commitsHasMore: false };
+    emit({ type: 'snapshot', payload: window.__scrollCoverageFixture });
+  });
+
+  const covered = async (label, expectedTop) => {
+    const result = await page.locator('[data-graph-list]').evaluate(list => new Promise(resolve => {
+      // Let the scroll and measurement frames settle before measuring painted rows.
+      let frames = 8;
+      const inspect = () => {
+        if (frames--) { requestAnimationFrame(inspect); return; }
+        const viewport = list.getBoundingClientRect();
+        const end = Math.min(viewport.bottom, list.querySelector('.graph-load-sentinel').getBoundingClientRect().top);
+        let coveredTo = viewport.top;
+        for (const row of list.querySelectorAll('.graph-row')) {
+          const bounds = row.getBoundingClientRect();
+          if (bounds.bottom <= coveredTo) continue;
+          if (bounds.top > coveredTo + 1) break;
+          coveredTo = bounds.bottom;
+          if (coveredTo >= end - 1) break;
+        }
+        resolve({ top: list.scrollTop, gap: Math.max(0, end - coveredTo), max: list.scrollHeight - list.clientHeight });
+      };
+      requestAnimationFrame(inspect);
+    }));
+    assert.ok(result.gap <= 1, `${label}: commit rows must fill the viewport (${JSON.stringify(result)})`);
+    if (expectedTop === undefined) {
+      // Row remeasurement may legitimately change the total extent.
+      assert.ok(result.top > 4000 && result.top <= result.max, `${label}: the restored reading position must stay near the end`);
+    } else {
+      assert.ok(Math.abs(result.top - expectedTop) <= 100, `${label}: a snapshot must not jump back to the old window (${JSON.stringify(result)})`);
+    }
+  };
+  await covered('Opening with a saved scroll offset beyond the current history');
+  await page.evaluate(() => {
+    // Repeat the restore after measurement is settled. The native scroll
+    // position is already clamped, so Chromium need not send a scroll event.
+    ui.graphScrollTop = 15000;
+    render();
+    restoreGraphScroll(15000);
+  });
+  await covered('Clamped restore with an unchanged native scroll position');
+
+  await page.addStyleTag({ content: '.graph-row[aria-posinset$="3"] { min-height: 64px; }' });
+  const fastJumpTop = await page.evaluate(() => {
+    const list = document.querySelector('[data-graph-list]');
+    // Send a fresh snapshot before Chromium dispatches the scrollbar event.
+    list.scrollTop = 1100;
+    const oldSnapshot = window.__scrollCoverageFixture;
+    const newest = { ...oldSnapshot.commits[0], hash: 'f'.repeat(40), subject: 'Arrived during a fast scroll' };
+    emit({ type: 'snapshot', payload: { ...oldSnapshot, commits: [newest, ...oldSnapshot.commits] } });
+    return list.scrollTop;
+  });
+  assert.equal(fastJumpTop, 1100, 'An offscreen row cannot anchor a snapshot over a newer scrollbar jump.');
+  await covered('Fast jump during a snapshot', 1100);
+}
+
 try {
   await waitForServer();
   browser = await chromium.launch({
@@ -82,6 +151,7 @@ try {
   await verifyCheckoutRecovery(page, query => openSurface(page, query));
   await verifyInteractionMotion(page, query => openSurface(page, query));
   await verifyHistoryPresentation(page, query => openSurface(page, query));
+  await verifyHistoryViewportCoverage(page, query => openSurface(page, query));
   await verifyWorktreeReview(page, query => openSurface(page, query));
 
   await page.goto(`${baseUrl}/test/visual-preview.html?surface=changes&state=loading`);
