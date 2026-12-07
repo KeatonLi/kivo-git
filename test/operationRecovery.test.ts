@@ -103,6 +103,43 @@ describe('operation failure visibility and recovery', () => {
     expect(provider.setSyncState).toHaveBeenCalledExactlyOnceWith('idle', expect.any(Number));
     expect(provider.operationFailures.get(root)).toMatchObject({ sync: { fetched: true, phase: 'integration' } });
   });
+  it('shows a bounded remainder and opens the exact stash without switching or restoring', async () => {
+    const { provider, root, client } = harness();
+    const issue = new CheckoutError('stash-incomplete', 'Changes remain in the working tree.');
+    issue.stashHash = '8'.repeat(40);
+    issue.actualBranch = 'main';
+    issue.targetBranch = 'topic';
+    issue.remainingChanges = [{ path: 'module', indexStatus: '.', workingTreeStatus: 'M' },
+      ...Array.from({ length: 24 }, (_, index) => ({ path: `new-${index}.txt`, indexStatus: '?', workingTreeStatus: '?' }))];
+    provider.showChanges = vi.fn();
+    await provider.recordOperationFailure(issue, root, 'checkout', 9);
+    const failure = provider.operationFailures.get(root);
+    expect(failure).toMatchObject({
+      actualBranch: 'main', targetBranch: 'topic', stashHash: issue.stashHash,
+      actions: ['changes', 'stashes', 'details', 'copy', 'refresh'],
+      stashRemainder: { count: 25, preview: issue.remainingChanges.slice(0, 3) }
+    });
+    expect(failure.explanation).toContain('before checkout');
+    expect(failure.details).toContain('.M module');
+    expect(failure.details).toContain('plus 5 more');
+    expect(failure.details).not.toContain('new-23.txt');
+    await provider.recoverOperation(client, 'history', { root, id: 9, action: 'changes' });
+    expect(provider.showChanges).toHaveBeenCalledOnce();
+    await provider.recoverOperation(client, 'history', { root, id: 9, action: 'stashes' });
+    expect(provider.postToView).toHaveBeenCalledWith('history', { type: 'openSavedStash', root, hash: issue.stashHash });
+    expect(provider.coordinator.beginWrite).not.toHaveBeenCalled();
+  });
+  it('does not describe a standalone stash interruption as a branch switch', async () => {
+    const { provider, root } = harness();
+    const issue = new CheckoutError('stash-incomplete', 'Changes remain in the working tree.');
+    issue.stashHash = '1'.repeat(64);
+    issue.remainingChanges = [{ path: 'nested/', indexStatus: '?', workingTreeStatus: '?' }];
+    await provider.recordOperationFailure(issue, root, 'stash', 10);
+    const failure = provider.operationFailures.get(root);
+    expect(failure.targetBranch).toBeUndefined();
+    expect(failure.explanation).not.toContain('switch');
+    expect(failure.stashHash).toBe(issue.stashHash);
+  });
   it('revalidates the branch and path before opening an exact delivery recovery', async () => {
     const { provider, root, client } = harness();
     const path = '/repo/linked';

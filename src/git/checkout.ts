@@ -1,4 +1,5 @@
 import path from 'node:path';
+import type { GitChange } from './types';
 
 export interface WorktreeSummary {
   path: string;
@@ -119,7 +120,9 @@ export class GitCommandError extends Error {
 }
 
 export type CheckoutIssue = 'worktree-occupied' | 'operation-in-progress' | 'branch-missing' | 'tracking-conflict'
-  | 'changes-blocked' | 'checkout-completed-with-error' | 'checkout-incomplete' | 'git-error';
+  | 'changes-blocked' | 'stash-incomplete' | 'checkout-completed-with-error' | 'checkout-incomplete' | 'git-error';
+
+export type RemainingChange = Pick<GitChange, 'path' | 'indexStatus' | 'workingTreeStatus'>;
 
 export class CheckoutError extends Error {
   /** Only set when the occupied registration has a verified checkout to open. */
@@ -127,6 +130,7 @@ export class CheckoutError extends Error {
   occupiedWorktree?: OccupiedWorktree;
   targetBranch?: string;
   stashHash?: string;
+  remainingChanges?: readonly RemainingChange[];
   actualBranch?: string;
   constructor(readonly code: CheckoutIssue, message: string, readonly details = message) {
     super(message);

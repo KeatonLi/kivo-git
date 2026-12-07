@@ -852,7 +852,7 @@ export class GitClient {
     const occupied = await this.getOccupiedWorktree(localName);
     if (occupied) throw this.occupiedCheckoutError(localName, occupied, 'No changes were stashed.');
     return { branch: localName, oid: (local || target).oid!, args: remote && !local
-      ? ['switch', '--track', '-c', localName, branchName] : ['switch', localName] };
+      ? ['--track', '-c', localName, branchName] : [localName] };
   }
 
   async checkCheckout(branchName: string, remote: boolean): Promise<void> {
@@ -869,9 +869,11 @@ export class GitClient {
     return error;
   }
 
-  private async switchAndVerify(args: string[], expectedBranch: string | undefined, expectedOid: string, stashHash?: string): Promise<void> {
+  private async switchAndVerify(switchArgs: string[], expectedBranch: string | undefined, expectedOid: string, stashHash?: string): Promise<void> {
     let commandError: unknown;
-    try { await this.run(args); } catch (error) { commandError = error; }
+    // Git normally overwrites ignored files during a switch. Enforce the
+    // protection in Git itself so new files arriving after review are covered.
+    try { await this.run(['switch', '--no-overwrite-ignore', ...switchArgs]); } catch (error) { commandError = error; }
     const [branch, oid] = await Promise.all([
       this.run(['symbolic-ref', '--short', '-q', 'HEAD']).then(value => value.trim()).catch(() => ''),
       this.run(['rev-parse', '--verify', 'HEAD']).then(value => value.trim()).catch(() => '')
@@ -893,7 +895,10 @@ export class GitClient {
       const changesBlocked = commandError instanceof GitCommandError && /would be overwritten|local changes|untracked working tree files/i.test(commandError.stderr);
       error = occupied && expectedBranch ? this.occupiedCheckoutError(expectedBranch, occupied, detail)
         : new CheckoutError(operation ? 'operation-in-progress' : changesBlocked ? 'changes-blocked' : commandError ? 'git-error' : 'checkout-incomplete',
-          operation ? `Finish the current ${operation.kind} before switching branches.` : changesBlocked ? 'Local files prevent switching branches. Review or save your changes.' : `Could not switch to ${expectedBranch || expectedOid.slice(0, 8)}.`, detail);
+          operation ? `Finish the current ${operation.kind} before switching branches.` : changesBlocked ? 'Local files prevent switching branches. Check Git details for the paths.' : `Could not switch to ${expectedBranch || expectedOid.slice(0, 8)}.`, changesBlocked
+            ? `${detail}
+Files ignored by Git may not appear in Changes. Back up any such local files before retrying.`
+            : detail);
     }
     error.actualBranch = branch || (oid ? 'Detached HEAD' : 'Unknown (unable to read HEAD)');
     if (stashHash) {
@@ -910,7 +915,17 @@ export class GitClient {
 
   async stashAndCheckout(branchName: string, remote: boolean): Promise<void> {
     const plan = await this.checkoutPlan(branchName, remote);
-    const saved = await this.workflows.saveStash(`Kivo Git: before switching to ${branchName}`);
+    let saved: string;
+    try {
+      saved = await this.workflows.saveStash(`Kivo Git: before switching to ${branchName}`);
+    } catch (error) {
+      if (error instanceof CheckoutError && error.code === 'stash-incomplete') {
+        error.targetBranch = plan.branch;
+        error.actualBranch = await this.run(['symbolic-ref', '--short', '-q', 'HEAD'])
+          .then(value => value.trim() || undefined).catch(() => undefined);
+      }
+      throw error;
+    }
     await this.switchAndVerify(plan.args, plan.branch, plan.oid, saved);
   }
 
@@ -928,7 +943,7 @@ export class GitClient {
     if ((await this.getBranches()).some(branch => !branch.remote && branch.name === name)) throw new CheckoutError('tracking-conflict', `${name} already exists. Choose another branch name.`);
     await this.checkSwitchState();
     const oid = (await this.run(['rev-parse', '--verify', `${startPoint}^{commit}`])).trim();
-    await this.switchAndVerify(['switch', '-c', name, startPoint], name, oid);
+    await this.switchAndVerify(['-c', name, startPoint], name, oid);
   }
 
   async createTag(tagName: string, revision: string): Promise<void> {
@@ -945,7 +960,7 @@ export class GitClient {
     await this.run(['rev-parse', '--verify', '--quiet', `${revision}^{commit}`]);
     await this.checkSwitchState();
     const oid = (await this.run(['rev-parse', '--verify', `${revision}^{commit}`])).trim();
-    await this.switchAndVerify(['switch', '--detach', revision], undefined, oid);
+    await this.switchAndVerify(['--detach', revision], undefined, oid);
   }
 
   async mergeBranch(branchName: string): Promise<void> {

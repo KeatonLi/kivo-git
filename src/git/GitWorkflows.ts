@@ -1,10 +1,12 @@
 import { promises as fs } from 'node:fs';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import path from 'node:path';
+import { CheckoutError } from './checkout';
 import { parsePorcelainV2 } from './statusParser';
 import type { BranchComparison, CherryPickPreview, GitOperationState, StashDetails, StashEntry, WorkflowFile } from './types';
 
 type Runner = (args: string[], options?: { env?: NodeJS.ProcessEnv }) => Promise<string>;
+const stashOperationSuffix = / \[Kivo operation [0-9a-f]{32}\]$/;
 
 export class GitWorkflows {
   constructor(private readonly root: string, private readonly run: Runner) {}
@@ -89,12 +91,16 @@ export class GitWorkflows {
     await this.run(['cherry-pick', '--no-walk=unsorted', ...current.commits.map(commit => commit.hash)], { env: { GIT_EDITOR: 'true' } });
   }
 
-  async stashes(): Promise<StashEntry[]> {
+  private async stashEntries(): Promise<StashEntry[]> {
     const output = await this.run(['stash', 'list', '-z', '--format=%H%x1f%gd%x1f%aI%x1f%gs']);
     return output.split('\0').filter(Boolean).map(entry => {
       const [hash = '', ref = '', date = '', ...subject] = entry.split('\x1f');
       return { hash: hash.trim(), ref, date, subject: subject.join('\x1f') };
     });
+  }
+
+  async stashes(): Promise<StashEntry[]> {
+    return (await this.stashEntries()).map(entry => ({ ...entry, subject: entry.subject.replace(stashOperationSuffix, '') }));
   }
 
   private async requireStash(hash: string): Promise<StashEntry> {
@@ -119,11 +125,20 @@ export class GitWorkflows {
   async saveStash(message: string): Promise<string> {
     if (await this.operationState()) throw new Error('Finish the current Git operation or conflicts before saving a stash.');
     if (!(await this.changes()).length) throw new Error('There are no changes to stash.');
-    const before = (await this.stashes())[0]?.hash;
-    await this.run(['stash', 'push', '--include-untracked', '-m', message.trim() || 'Kivo Git saved changes']);
-    const saved = (await this.stashes())[0]?.hash;
-    if (!saved || saved === before) throw new Error('Git did not create a new stash. Review the working tree.');
-    if ((await this.changes()).length) throw new Error(`Changes remain in the working tree. Your stash ${saved.slice(0, 8)} is preserved; review the remaining files before switching.`);
+    // Other tools can add a stash between our push and the reflog read. Never
+    // attach its hash to this operation just because it is at stash@{0}.
+    const marker = ` [Kivo operation ${randomBytes(16).toString('hex')}]`;
+    await this.run(['stash', 'push', '--include-untracked', '-m', `${message.trim() || 'Kivo Git saved changes'}${marker}`]);
+    const saved = (await this.stashEntries()).find(entry => entry.subject.endsWith(marker))?.hash;
+    if (!saved) throw new Error('Git did not create a new stash for this operation, or it is no longer listed. Review Stashes and the working tree.');
+    const remaining = await this.changes();
+    if (remaining.length) {
+      const error = new CheckoutError('stash-incomplete', 'Changes remain in the working tree.',
+        'Git created a stash and then reported these paths in the working tree. Do not assume the remaining changes are in the stash.');
+      error.stashHash = saved;
+      error.remainingChanges = remaining.map(({ path, indexStatus, workingTreeStatus }) => ({ path, indexStatus, workingTreeStatus }));
+      throw error;
+    }
     return saved;
   }
 

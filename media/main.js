@@ -1056,6 +1056,7 @@ function renderOperationFailure() {
   const text = worktreeText;
   const labels = { openWorktree: text('Open worktree', '打开工作树'), reviewWorktree: text('Review delivery', '审阅交付'), stashes: text('View saved changes', '查看已保存改动'), changes: text('Open Changes', '查看改动'), details: text('View log', '查看日志'), copy: text('Copy details', '复制详情'), refresh: text('Refresh', '刷新'), retryFetch: text('Fetch remotes', '抓取远程更新'), setUpstream: text('Choose upstream', '选择上游'), viewBranch: text('View branch history', '查看分支历史') };
   const sync = failure.sync;
+  const remainder = failure.stashRemainder;
   const stage = !sync ? '' : sync.fetched ? text('Fetch completed', '抓取已完成') : sync.phase === 'fetch' ? text('Fetch did not complete', '抓取未完成') : sync.phase === 'preflight' ? text('Blocked before fetch', '抓取前已拦截') : text('Integration stopped', '整合已停止');
   return `<section class="operation-failure" role="region" aria-live="polite" aria-label="Last Git operation issue" data-failure-id="${failure.id}">
     <div class="operation-failure-heading"><strong>${icon('warning')}${escapeHtml(failure.title)}</strong><button class="icon-button" data-operation-recovery="dismiss" aria-label="Dismiss operation issue" title="Dismiss">${icon('close')}</button></div>
@@ -1066,6 +1067,7 @@ function renderOperationFailure() {
     ${failure.actualBranch ? `<p>Current checkout: ${escapeHtml(failure.actualBranch)}</p>` : ''}
     ${failure.stashHash ? `<p>Saved changes: <code>${escapeHtml(failure.stashHash.slice(0, 8))}</code> · The saved copy is kept.</p>` : ''}
     <div class="operation-recovery-actions">${failure.actions.filter(action => labels[action]).map(action => `<button data-operation-recovery="${action}" ${ui.busy ? 'disabled' : ''}>${labels[action]}</button>`).join('')}</div>
+    ${remainder?.count ? `<p class="operation-failure-remaining">${text('Still in the working tree', '仍在工作区')} (${remainder.count}): ${remainder.preview.map(change => `<code>${escapeHtml(`${change.indexStatus}${change.workingTreeStatus} ${change.path}`)}</code>`).join(' · ')}${remainder.count > remainder.preview.length ? ' …' : ''}</p>` : ''}
     <details><summary>Git details</summary><pre>${escapeHtml(failure.details)}</pre></details>
   </section>`;
 }

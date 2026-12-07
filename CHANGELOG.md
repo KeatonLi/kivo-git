@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Refuse to switch branches or revisions when Git would overwrite a local ignored file.
+- When a stash saves some changes but leaves other changes behind, show the remaining paths and open the exact saved stash without applying it.
+
 ## 0.7.1 - 2026-12-07
 
 - Keep History rows visible when a saved scroll position is clamped or the repository refreshes during a fast scroll.

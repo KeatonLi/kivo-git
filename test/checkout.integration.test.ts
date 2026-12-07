@@ -22,6 +22,102 @@ async function repository() {
 afterEach(async () => { await Promise.all(roots.splice(0).map(root => fs.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }))); });
 
 describe('checkout and linked worktree recovery', { timeout: 15000 }, () => {
+  it.each(['local', 'stash', 'remote', 'new', 'detached'] as const)(
+    'preserves an ignored file that the %s switch would overwrite', async mode => {
+      const { root, client } = await repository();
+      const localConfig = path.join(root, 'local.config');
+      await fs.writeFile(path.join(root, '.gitignore'), 'local.config\nuntouched.cache\n');
+      await git(root, 'add', '.gitignore'); await git(root, 'commit', '-m', 'ignore local config');
+      const originalHead = await git(root, 'rev-parse', 'HEAD');
+      await git(root, 'switch', '-c', 'target');
+      await fs.writeFile(localConfig, 'target version\n');
+      await git(root, 'add', '-f', 'local.config'); await git(root, 'commit', '-m', 'track config');
+      const targetHead = await git(root, 'rev-parse', 'HEAD');
+      await git(root, 'switch', 'main');
+      await fs.writeFile(localConfig, 'private local contents\n');
+      await fs.writeFile(path.join(root, 'untouched.cache'), 'leave me\n');
+      if (mode === 'remote') {
+        await git(root, 'remote', 'add', 'origin', 'https://example.test/repo');
+        await git(root, 'update-ref', 'refs/remotes/origin/remote-target', targetHead);
+      }
+      if (mode === 'stash') await fs.appendFile(path.join(root, 'file.txt'), 'recover this\n');
+      const error = await (mode === 'local' ? client.checkout('target', false)
+        : mode === 'stash' ? client.stashAndCheckout('target', false)
+        : mode === 'remote' ? client.checkout('origin/remote-target', true)
+        : mode === 'new' ? client.createBranch('new-target', 'refs/heads/target')
+        : client.checkoutRevision(targetHead)).catch(error => error);
+      expect(error).toMatchObject({ code: 'changes-blocked', actualBranch: 'main' });
+      expect(error.details).toContain('local.config');
+      expect(await git(root, 'rev-parse', 'HEAD')).toBe(originalHead);
+      expect(await git(root, 'branch', '--show-current')).toBe('main');
+      expect(await fs.readFile(localConfig, 'utf8')).toBe('private local contents\n');
+      expect(await fs.readFile(path.join(root, 'untouched.cache'), 'utf8')).toBe('leave me\n');
+      expect(await git(root, 'branch', '--list', 'remote-target', 'new-target')).toBe('');
+      const stashes = await client.workflows.stashes();
+      if (mode === 'stash') {
+        expect(stashes).toHaveLength(1);
+        expect(error.stashHash).toBe(stashes[0]?.hash);
+        expect(await git(root, 'show', `${error.stashHash}:file.txt`)).toBe('base\nrecover this');
+      } else expect(stashes).toHaveLength(0);
+    });
+
+  it('keeps ignored files when the target has no collision', async () => {
+    const { root, client } = await repository();
+    await fs.writeFile(path.join(root, '.gitignore'), 'local.config\n');
+    await git(root, 'add', '.gitignore'); await git(root, 'commit', '-m', 'ignore local config');
+    await git(root, 'branch', 'target');
+    const localConfig = path.join(root, 'local.config');
+    await fs.writeFile(localConfig, 'private local contents\n');
+    await client.checkout('target', false);
+    expect(await git(root, 'branch', '--show-current')).toBe('target');
+    expect(await fs.readFile(localConfig, 'utf8')).toBe('private local contents\n');
+  });
+
+  it('reports the exact stash and residual submodule without switching or losing either edit', async () => {
+    const { root: dependency } = await repository();
+    const { root, client } = await repository();
+    await git(root, '-c', 'protocol.file.allow=always', 'submodule', 'add', dependency, 'nested dependency');
+    await git(root, 'commit', '-am', 'track submodule');
+    await git(root, 'branch', 'target');
+    const before = await git(root, 'rev-parse', 'HEAD');
+    const nested = path.join(root, 'nested dependency', 'file.txt');
+    await fs.writeFile(nested, 'edit in the submodule\n');
+    await fs.writeFile(path.join(root, 'file.txt'), 'parent work\n');
+    const error = await client.stashAndCheckout('target', false).catch(error => error);
+    const stashes = await client.workflows.stashes();
+    expect(stashes).toHaveLength(1);
+    expect(error).toMatchObject({ code: 'stash-incomplete', actualBranch: 'main', targetBranch: 'target',
+      stashHash: stashes[0]?.hash, remainingChanges: [{ path: 'nested dependency', indexStatus: '.', workingTreeStatus: 'M' }] });
+    expect(await git(root, 'rev-parse', 'HEAD')).toBe(before);
+    expect(await git(root, 'branch', '--show-current')).toBe('main');
+    expect(await fs.readFile(nested, 'utf8')).toBe('edit in the submodule\n');
+    expect(await git(root, 'show', `${error.stashHash}:file.txt`)).toBe('parent work');
+    expect((await client.workflows.stashDetails(error.stashHash)).files.map(file => file.path)).toEqual(['file.txt']);
+  });
+
+  it('keeps a newly regenerated file out of the stash and reports it before switching', async () => {
+    const { root, client } = await repository();
+    await git(root, 'branch', 'target');
+    await fs.writeFile(path.join(root, 'file.txt'), 'save this first\n');
+    const transport = client as unknown as { run(args: string[], maxBuffer?: number, options?: unknown): Promise<string> };
+    const run = transport.run.bind(transport);
+    const observed = vi.spyOn(transport, 'run').mockImplementation(async (args, maxBuffer, options) => {
+      const result = await run(args, maxBuffer, options);
+      // Deterministically simulate a file writer after the real stash process exits.
+      if (args[0] === 'stash' && args[1] === 'push') await fs.writeFile(path.join(root, 'regenerated.txt'), 'new contents');
+      return result;
+    });
+    const error = await client.stashAndCheckout('target', false).catch(error => error);
+    const stashes = await client.workflows.stashes();
+    expect(stashes).toHaveLength(1);
+    expect(error).toMatchObject({ code: 'stash-incomplete', actualBranch: 'main', targetBranch: 'target',
+      stashHash: stashes[0]?.hash, remainingChanges: [{ path: 'regenerated.txt', indexStatus: '?', workingTreeStatus: '?' }] });
+    expect(observed.mock.calls.some(([args]) => args[0] === 'switch')).toBe(false);
+    expect(await fs.readFile(path.join(root, 'regenerated.txt'), 'utf8')).toBe('new contents');
+    expect((await client.workflows.stashDetails(error.stashHash)).files.map(file => file.path)).toEqual(['file.txt']);
+    expect(await git(root, 'show', `${error.stashHash}:file.txt`)).toBe('save this first');
+  });
+
   it('rejects occupied branches before stashing and preserves both indexes and working files', async () => {
     const { root, parent, client } = await repository(), linked = path.join(parent, '分支 worktree');
     await git(root, 'worktree', 'add', '-b', 'feature', linked);
@@ -135,7 +231,7 @@ describe('checkout and linked worktree recovery', { timeout: 15000 }, () => {
     if (status === 'missing') {
       expect(error.worktreePath).toBeUndefined(); expect(error.occupiedWorktree.locked).toBe('racing lock');
     } else expect(await fs.realpath(error.worktreePath)).toBe(await fs.realpath(linked));
-    expect(error.details).toContain('git switch feature');
+    expect(error.details).toContain('git switch --no-overwrite-ignore feature');
     expect(error.stashHash).toBe((await client.workflows.stashes())[0]?.hash); expect(error.actualBranch).toBe('main');
     expect((await client.workflows.stashDetails(error.stashHash)).files.map(file => file.path)).toContain('new.txt');
     await client.workflows.applyStash(error.stashHash);
