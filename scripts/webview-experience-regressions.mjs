@@ -132,6 +132,8 @@ export async function verifyExperienceRegressions(page, openSurface) {
     ['narrow History side panes keep complete path and subject context', async () => {
       await page.setViewportSize({ width: 960, height: 500 });
       await openSurface('surface=history');
+      // Let the initial asynchronous fixture response settle before injecting the replacement.
+      await page.locator('#kivo-log-details [data-commit-file]').first().waitFor();
       const namespace = 'platform/integrations/dependency-checks/安全审查/reconciliation';
       const ref = `origin/${namespace}/fix-auth`;
       const file = `src/${namespace}/ValidateExtremelyLongProviderConfiguration.ts`;
