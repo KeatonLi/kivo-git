@@ -1,8 +1,9 @@
 # Changelog
 
-## Unreleased
-  * Keep History rows visible when a saved scroll position is clamped or the repository refreshes during a fast scroll.
-  * Read only current file status when opening a resource diff, revealing a changed file, or checking rollback selections. These actions no longer load Git history, worktree inventory, or changelists to validate files.
+## 0.7.1 - 2026-12-07
+
+- Keep History rows visible when a saved scroll position is clamped or the repository refreshes during a fast scroll.
+- Read only current file status when opening a resource diff, revealing a changed file, or checking rollback selections. These actions no longer load Git history, worktree inventory, or changelists to validate files.
 
 ## 0.7.0 - 2026-11-29
 
