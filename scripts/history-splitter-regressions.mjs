@@ -66,5 +66,48 @@ export async function verifyHistorySplitters(page, openHistory) {
   await page.keyboard.press('Escape');
   await page.mouse.up();
   close((await metadata.boundingBox()).height, before, 'Cancellation restores the inner height');
-  console.log('History splitters passed: desktop and stacked layouts, no snap, no reversal dead zone.');
+  for (const { width, height } of [
+    { width: 1504, height: 245 },
+    { width: 760, height: 400 },
+    { width: 550, height: 400 }
+  ]) {
+    await page.setViewportSize({ width, height });
+    await openHistory('surface=history');
+    await inner.waitFor();
+    if (width === 550) {
+      await page.evaluate(() => {
+        const hash = document.querySelector('#kivo-log-details').dataset.detailCommit;
+        // Loading a long message and file list must not change either pane's resize budget.
+        emit({ type: 'commitDetails', payload: {
+          hash, body: 'A line of commit notes.\n'.repeat(80),
+          files: Array.from({ length: 500 }, (_, i) => ({ path: `src/file-${i}.ts`, status: 'M' }))
+        } });
+      });
+      await page.locator('[data-commit-file="src/file-499.ts"]').waitFor({ state: 'attached' });
+    }
+    assert.ok(await details.evaluate(pane => pane.scrollHeight <= pane.clientHeight + 1),
+      'A shallow detail pane must not push either section into a second scrollbar.');
+    await inner.focus();
+    await page.keyboard.press('Home');
+    const minimum = (await metadata.boundingBox()).height;
+    await page.keyboard.press('End');
+    const maximum = (await metadata.boundingBox()).height;
+    assert.ok(maximum - minimum >= 20, 'A shallow detail pane must leave room to resize.');
+    const grip = await inner.boundingBox();
+    const x = grip.x + grip.width / 2, y = grip.y + grip.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x, y - 1);
+    close((await inner.boundingBox()).y, grip.y - 1, 'The shallow-panel grip follows the first pixel');
+    await page.mouse.move(x, y - 15);
+    close((await inner.boundingBox()).y, grip.y - 15, 'The shallow-panel grip follows the pointer');
+    await page.mouse.up();
+    close((await metadata.boundingBox()).height, maximum - 15, 'The shallow-panel split stays where released');
+    await page.evaluate(() => sessionStorage.setItem('kivo-fixture-state', JSON.stringify(window.__vscodeState)));
+    await page.reload();
+    await inner.waitFor();
+    close((await metadata.boundingBox()).height, maximum - 15, 'Compact heights survive a Webview reload');
+    await page.evaluate(() => sessionStorage.removeItem('kivo-fixture-state'));
+  }
+  console.log('History splitters passed: desktop, stacked and shallow layouts; no snap or reversal dead zone.');
 }
