@@ -55,6 +55,7 @@ export type GitRefKind = 'local' | 'remote' | 'tag';
 
 export interface GitRef {
   name: string;
+  oid?: string;
   kind: GitRefKind;
   current?: boolean;
 }
@@ -141,7 +142,12 @@ export interface RepositorySnapshot {
 
 export type PullStrategy = 'merge' | 'rebase' | 'ff-only';
 
-export interface WorkflowFile extends CommitFile { oldRevision: string; newRevision: string }
+export interface WorkflowFile extends CommitFile { oldRevision: string; newRevision: string; binary?: true }
+export interface CommitComparison {
+  left: { hash: string; subject: string };
+  right: { hash: string; subject: string };
+  files: WorkflowFile[];
+}
 export interface BranchComparison {
   currentName: string; targetName: string; currentOid: string; targetOid: string;
   current: { count: number; commits: Array<{ hash: string; subject: string }> };

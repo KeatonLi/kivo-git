@@ -75,6 +75,52 @@ describe('Git workflows in real repositories', { timeout: 15_000 }, () => {
     await expect(client.workflows.compare('--help')).rejects.toThrow('no longer exists');
   });
 
+  it('compares pinned divergent commits, detects binary renames, swaps directions and leaves dirty state unchanged', async () => {
+    const root = await repository();
+    const bin = Buffer.from([0, 1, 2, 3, 255]);
+    await fs.writeFile(path.join(root, 'image old.bin'), bin);
+    await fs.writeFile(path.join(root, 'remove.txt'), 'present on the base\n');
+    await git(root, 'add', '.'); await git(root, 'commit', '-m', 'comparison base');
+    await git(root, 'switch', '-c', 'target');
+    await git(root, 'mv', 'image old.bin', 'image new.bin');
+    await git(root, 'rm', 'remove.txt');
+    await fs.writeFile(path.join(root, '[added].txt'), 'new\n');
+    await git(root, 'add', '.'); await git(root, 'commit', '-m', 'target changes');
+    const right = await git(root, 'rev-parse', 'HEAD');
+    await git(root, 'switch', 'main'); await commit(root, 'main edit');
+    const left = await git(root, 'rev-parse', 'HEAD');
+    await git(root, 'branch', '-f', 'target', 'main');
+    await fs.writeFile(path.join(root, 'alpha.txt'), 'staged edit\n');
+    await git(root, 'add', 'alpha.txt');
+    await fs.writeFile(path.join(root, 'alpha.txt'), 'different unstaged edit\n');
+    await fs.writeFile(path.join(root, 'keep.txt'), 'untracked edit\n');
+    const indexPath = path.join(root, '.git', 'index');
+    const before = await Promise.all([fs.readFile(indexPath), git(root, 'status', '--short'), git(root, 'rev-parse', 'HEAD')]);
+    const client = new GitClient(root), forward = await client.workflows.compareCommits([left, right]);
+    expect(forward.left).toEqual({ hash: left, subject: 'main edit' });
+    expect(forward.right).toEqual({ hash: right, subject: 'target changes' });
+    expect(forward.files).toEqual(expect.arrayContaining([
+      expect.objectContaining({ path: 'image new.bin', originalPath: 'image old.bin', status: 'R', binary: true, oldRevision: left, newRevision: right }),
+      expect.objectContaining({ path: '[added].txt', status: 'A' }),
+      expect.objectContaining({ path: 'remove.txt', status: 'D' })
+    ]));
+    expect(await client.showFileAtRevision(forward.left.hash, 'alpha.txt')).toBe('main edit\n');
+    expect(await client.showFileAtRevision(forward.right.hash, 'alpha.txt')).toBe('base\n');
+    const reverse = await client.workflows.compareCommits([right, left]);
+    expect(reverse.files).toEqual(expect.arrayContaining([
+      expect.objectContaining({ path: 'image old.bin', originalPath: 'image new.bin', status: 'R', binary: true, oldRevision: right, newRevision: left }),
+      expect.objectContaining({ path: '[added].txt', status: 'D' }),
+      expect.objectContaining({ path: 'remove.txt', status: 'A' })
+    ]));
+    expect(await Promise.all([fs.readFile(indexPath), git(root, 'status', '--short'), git(root, 'rev-parse', 'HEAD')])).toEqual(before);
+    expect(await fs.readFile(path.join(root, 'alpha.txt'), 'utf8')).toBe('different unstaged edit\n');
+    expect(await fs.readFile(path.join(root, 'keep.txt'), 'utf8')).toBe('untracked edit\n');
+    await expect(client.workflows.compareCommits([left, left])).rejects.toThrow('exactly two');
+    await expect(client.workflows.compareCommits([left, 'main'])).rejects.toThrow('exactly two');
+    await expect(client.workflows.compareCommits([left, '0'.repeat(left.length)])).rejects.toThrow('no longer available');
+    await expect(client.workflows.compareCommits([left, await git(root, 'rev-parse', 'HEAD:alpha.txt')])).rejects.toThrow('no longer available');
+  });
+
   it('compares remote refs and detached HEAD, and reports identical branches as empty', async () => {
     const root = await repository(), client = new GitClient(root);
     await git(root, 'update-ref', 'refs/remotes/origin/feature', 'HEAD');
