@@ -153,6 +153,7 @@ const ui = {
   historyPageBaseline: undefined,
   historyPageError: undefined,
   historySearch: undefined,
+  historySearchRequest: undefined,
   historySearchLoading: false,
   historySearchRequestId: 0,
   historySearchLimit: 80,
@@ -460,6 +461,8 @@ function restoreRepositoryState(root, state = {}) {
   ui.historyPageError = undefined;
   ui.historyRefLoading = false;
   ui.historySearch = undefined;
+  ui.historySearchRequest = undefined;
+  ui.historySearchError = undefined;
   ui.historySearchLoading = false;
   ui.historySearchLimit = 80;
   clearTimeout(historySearchTimer);
@@ -487,36 +490,87 @@ function historySearchActive() {
   return Boolean(ui.graphQuery.trim() || ui.graphPathFilter.trim() || ui.graphAuthorFilter.trim() || ui.graphAgeFilter !== 'all');
 }
 
+function historySearchScopeKey() {
+  return JSON.stringify([ui.snapshot?.root, ui.graphBranchFilter, ui.graphQuery.trim(),
+    ui.graphAuthorFilter.trim(), ui.graphAgeFilter, ui.graphPathFilter.trim()]);
+}
+
 function historySearchKey() {
   const snapshot = ui.snapshot;
-  return JSON.stringify([snapshot?.root, snapshot?.commits?.[0]?.hash, snapshot?.branches?.map((branch) => `${branch.name}:${branch.oid || ''}:${branch.tracking || ''}`), ui.graphBranchFilter, ui.graphQuery.trim(), ui.graphAuthorFilter.trim(), ui.graphAgeFilter, ui.graphPathFilter.trim()]);
+  const ref = ui.graphBranchFilter;
+  const branches = snapshot?.branches || [];
+  const tags = snapshot?.tags || [];
+  const branch = ref ? branches.find(candidate => candidate.name === ref) : undefined;
+  const upstream = branch && branches.find(candidate => candidate.name === branch.upstream);
+  const tag = ref && !branch ? tags.find(candidate => candidate.name === ref) : undefined;
+  // Search the selected tip (and refresh its outgoing markers), not all refs
+  // that happened to move during a background fetch.
+  const revision = ref
+    ? [branch?.oid || tag?.oid || snapshot?.commits?.[0]?.hash, branch?.upstream, upstream?.oid]
+    : [snapshot?.headOid, snapshot?.commits?.[0]?.hash,
+        branches.map(candidate => [candidate.name, candidate.oid, candidate.upstream]),
+        tags.map(candidate => [candidate.name, candidate.oid])];
+  return JSON.stringify([historySearchScopeKey(), revision]);
 }
 
 function requestHistorySearch(reset = true, delay = 160) {
   clearTimeout(historySearchTimer);
+  const requestId = ++ui.historySearchRequestId;
+  ui.historySearchRequest = undefined;
   if (surface !== 'history' || !ui.snapshot || !historySearchActive()) {
     ui.historySearch = undefined;
     ui.historySearchLoading = false;
+    ui.historySearchError = undefined;
+    ui.graphLoadingMore = false;
     return;
   }
   if (reset) {
     ui.historySearchLimit = 80;
     ui.graphScrollTop = 0;
+    ui.historySearch = undefined;
+    ui.graphLoadingMore = false;
   }
-  const requestId = ++ui.historySearchRequestId;
+  ui.historySearchRequest = { id: requestId, scopeKey: historySearchScopeKey(), key: historySearchKey() };
   ui.historySearchLoading = true;
   ui.historySearchError = undefined;
-  if (reset) ui.historySearch = undefined;
+  const payload = { requestId, limit: ui.historySearchLimit, filters: {
+    query: ui.graphQuery, path: ui.graphPathFilter, author: ui.graphAuthorFilter,
+    age: ui.graphAgeFilter, ref: ui.graphBranchFilter
+  } };
   render();
-  historySearchTimer = setTimeout(() => post('searchHistory', {
-    requestId, limit: ui.historySearchLimit,
-    filters: { query: ui.graphQuery, path: ui.graphPathFilter, author: ui.graphAuthorFilter, age: ui.graphAgeFilter, ref: ui.graphBranchFilter }
-  }), delay);
+  historySearchTimer = setTimeout(() => post('searchHistory', payload), delay);
+}
+
+function isCurrentHistorySearch(message) {
+  const pending = ui.historySearchRequest;
+  return ui.historySearchLoading && pending?.id === message.requestId &&
+    message.root === ui.snapshot?.root && historySearchActive() &&
+    pending.scopeKey === historySearchScopeKey() && pending.key === historySearchKey();
+}
+
+function bindHistorySearchInput(input, field) {
+  if (!input || input.__ideaGitListeners) return;
+  input.__ideaGitListeners = new Set([field]);
+  const apply = () => {
+    if (!input.isConnected || ui[field] === input.value) return;
+    ui[field] = input.value;
+    persist();
+    requestHistorySearch();
+    if (!historySearchActive()) { reconcileHistorySelection(); render(); }
+  };
+  input.addEventListener('compositionstart', () => { input.__kivoHistoryComposing = true; });
+  input.addEventListener('input', (event) => {
+    if (!event.isComposing && !input.__kivoHistoryComposing) apply();
+  });
+  input.addEventListener('compositionend', () => {
+    input.__kivoHistoryComposing = false;
+    apply();
+  });
 }
 
 let scopedHistory;
 function graphCommits() {
-  if (historySearchActive()) return ui.historySearch?.key === historySearchKey() ? ui.historySearch.commits : [];
+  if (historySearchActive()) return ui.historySearch?.scopeKey === historySearchScopeKey() ? ui.historySearch.commits : [];
   const commits = ui.snapshot?.commits ?? [];
   const ref = ui.graphBranchFilter;
   if (!ref) return commits;
@@ -1002,6 +1056,7 @@ function patchNode(current, desired, pool) {
     if (!desired.hasAttribute(attribute.name)) current.removeAttribute(attribute.name);
   }
   for (const attribute of desired.attributes) {
+    if (attribute.name === 'value' && current.__kivoHistoryComposing) continue;
     if (current.getAttribute(attribute.name) !== attribute.value) current.setAttribute(attribute.name, attribute.value);
   }
   const desiredChildren = [...desired.childNodes];
@@ -1019,7 +1074,7 @@ function patchNode(current, desired, pool) {
   while (current.childNodes.length > desiredChildren.length) current.lastChild.remove();
   // The value attribute does not update a control after the user has edited it.
   // Write only changed model values, so ordinary renders retain the live caret.
-  if ((current.nodeName === 'INPUT' && current.type !== 'file' || current.nodeName === 'SELECT') && current.value !== desired.value) {
+  if (!current.__kivoHistoryComposing && (current.nodeName === 'INPUT' && current.type !== 'file' || current.nodeName === 'SELECT') && current.value !== desired.value) {
     current.value = desired.value;
   }
 }
@@ -2551,7 +2606,7 @@ function renderLogFilterBar(s, commits) {
   const filterCount = activeFilters.length;
   const canReset = Boolean(filterCount || ref || ui.graphQuery.trim());
   const countLabel = historySearchActive()
-    ? ui.historySearchLoading ? text('Searching history…', '正在搜索历史记录…')
+    ? ui.historySearchLoading ? (commits.length ? text('Updating history…', '正在更新历史记录…') : text('Searching history…', '正在搜索历史记录…'))
       : `${commits.length}${ui.historySearch?.hasMore ? '+' : ''}${text(' matching', ' 条匹配')}`
     : ref ? `${commits.length}${text(' of ', ' / ')}${s.commits.length}${text(s.commitsHasMore ? ' loaded' : '', ' 条')}`
       : text(`${s.commits.length}${s.commitsHasMore ? '+ loaded' : ''}`, `已加载 ${s.commits.length}${s.commitsHasMore ? '+' : ''} 条`);
@@ -2586,7 +2641,7 @@ function renderLogFilterBar(s, commits) {
         <footer><button type="button" id="kivo-history-filters-reset" class="text-button graph-clear" data-action="clear-graph-filters" aria-label="${resetLabel}" title="${resetLabel}" ${canReset ? '' : 'disabled'}>${text('Reset', '重置')}</button></footer>
       </div>
     </div>
-    <span class="log-result-count" aria-live="polite" title="${countLabel}">${countLabel}</span>
+    <span class="log-result-count" aria-live="polite" title="${countLabel}">${countLabel}</span>${historySearchActive() && ui.historySearchError && commits.length ? `<button type="button" class="text-button" data-action="retry-history-search" title="${escapeHtml(ui.historySearchError)}">${text('Retry search', '重试搜索')}</button>` : ''}
   </div>${chips}</div>`;
 }
 
@@ -3729,36 +3784,9 @@ function bind() {
   once('.history-filter-disclosure', 'focusout', (event) => {
     if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) closeHistoryFilters();
   });
-  const graphSearch = app.querySelector('#graph-search');
-  if (graphSearch && !graphSearch.__ideaGitListeners) {
-    graphSearch.__ideaGitListeners = new Set(['search']);
-    graphSearch.addEventListener('input', () => {
-      ui.graphQuery = graphSearch.value;
-      persist();
-      requestHistorySearch();
-      if (!historySearchActive()) { reconcileHistorySelection(); render(); }
-    });
-  }
-  const graphPath = app.querySelector('#graph-path');
-  if (graphPath && !graphPath.__ideaGitListeners) {
-    graphPath.__ideaGitListeners = new Set(['path-search']);
-    graphPath.addEventListener('input', () => {
-      ui.graphPathFilter = graphPath.value;
-      persist();
-      requestHistorySearch();
-      if (!historySearchActive()) { reconcileHistorySelection(); render(); }
-    });
-  }
-  const graphAuthor = app.querySelector('#graph-author');
-  if (graphAuthor && !graphAuthor.__ideaGitListeners) {
-    graphAuthor.__ideaGitListeners = new Set(['author-search']);
-    graphAuthor.addEventListener('input', () => {
-      ui.graphAuthorFilter = graphAuthor.value;
-      persist();
-      requestHistorySearch();
-      if (!historySearchActive()) { reconcileHistorySelection(); render(); }
-    });
-  }
+  bindHistorySearchInput(app.querySelector('#graph-search'), 'graphQuery');
+  bindHistorySearchInput(app.querySelector('#graph-path'), 'graphPathFilter');
+  bindHistorySearchInput(app.querySelector('#graph-author'), 'graphAuthorFilter');
   const logBranchSearch = app.querySelector('#log-branch-search');
   if (logBranchSearch && !logBranchSearch.__ideaGitListeners) {
     logBranchSearch.__ideaGitListeners = new Set(['branch-tree-search']);
@@ -4313,7 +4341,7 @@ function handleAction(action, origin) {
     if (ui.pullMenuOpen) requestAnimationFrame(() => app.querySelector('[data-pull-strategy]:not(:disabled)')?.focus());
   }
   if (action === 'load-more-commits') requestMoreHistory(ui.graphScrollTop, true);
-  if (action === 'retry-history-search') requestHistorySearch(true, 0);
+  if (action === 'retry-history-search') requestHistorySearch(false, 0);
   if (action === 'toggle-history-filters') {
     if (ui.historyFiltersOpen) closeHistoryFilters(true);
     else {
@@ -4327,7 +4355,9 @@ function handleAction(action, origin) {
   if (action === 'clear-graph-filters') {
     clearTimeout(historySearchTimer);
     ui.historySearchRequestId += 1;
+    ui.historySearchRequest = undefined;
     ui.historySearch = undefined;
+    ui.historySearchError = undefined;
     ui.historySearchLoading = false;
     ui.graphQuery = '';
     ui.graphPathFilter = '';
@@ -4726,8 +4756,17 @@ window.addEventListener('message', (event) => {
     return;
   }
   if (message.type === 'historySearchResults' && surface === 'history') {
-    if (message.requestId !== ui.historySearchRequestId || message.root !== ui.snapshot?.root || !historySearchActive()) return;
-    ui.historySearch = { key: historySearchKey(), commits: message.commits, hasMore: message.hasMore };
+    if (!isCurrentHistorySearch(message)) return;
+    const { key, scopeKey } = ui.historySearchRequest;
+    const list = app.querySelector('[data-graph-list]');
+    const retainPosition = ui.historySearch?.scopeKey === scopeKey;
+    const anchor = retainPosition && captureReadingAnchor(list, '[data-hash]');
+    const position = list?.scrollTop ?? ui.graphScrollTop;
+    ui.historySearch = { key, scopeKey, commits: message.commits, hasMore: message.hasMore };
+    if (retainPosition) {
+      const index = anchor ? message.commits.findIndex(commit => commit.hash === anchor.key) : -1;
+      ui.graphScrollTop = index < 0 ? position : Math.max(0, graphOffsets(message.commits)[index] - anchor.offset);
+    }
     ui.historySearchLoading = false;
     ui.graphLoadingMore = false;
     if (ui.pendingRevealHash && message.commits.some((commit) => commit.hash === ui.pendingRevealHash)) {
@@ -4745,7 +4784,7 @@ window.addEventListener('message', (event) => {
     return;
   }
   if (message.type === 'historySearchError' && surface === 'history') {
-    if (message.requestId !== ui.historySearchRequestId || message.root !== ui.snapshot?.root) return;
+    if (!isCurrentHistorySearch(message)) return;
     ui.historySearchLoading = false;
     ui.graphLoadingMore = false;
     ui.historySearchError = message.message;
@@ -4906,7 +4945,12 @@ window.addEventListener('message', (event) => {
     }
     if (!message.payload.commitsHasMore || message.payload.commits.length > (previousCommitCount || 0)) ui.historyPageError = undefined;
     ui.historyRefLoading = false;
-    if (surface === 'history' && historySearchActive() && ui.historySearch?.key !== historySearchKey()) requestHistorySearch(true, 0);
+    if (surface === 'history' && historySearchActive()) {
+      const key = historySearchKey();
+      if (ui.historySearchRequest?.key !== key) {
+        requestHistorySearch(ui.historySearch?.scopeKey !== historySearchScopeKey(), 0);
+      }
+    }
     if (ui.selectedCommitHash && !message.payload.commits.some((commit) => commit.hash === ui.selectedCommitHash) &&
         !ui.historySearch?.commits.some((commit) => commit.hash === ui.selectedCommitHash)) {
       clearTimeout(commitDetailTimer);
