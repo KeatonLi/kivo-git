@@ -207,7 +207,9 @@ export class GitClient {
       return empty;
     }
     const refs = await this.getRefs(currentBranch);
-    const output = await this.run(['log', ...(exactRef ? [exactRef] : head.trim() ? ['--exclude=refs/stash', '--all', 'HEAD'] : ['--exclude=refs/stash', '--all']), '--topo-order', '-n', String(safeLimit + 1), '--date=iso-strict', '--name-only', '-z', '--pretty=format:%H%x1f%h%x1f%P%x1f%an%x1f%aI%x1f%s%x1e']);
+    const output = await this.run(['log', ...(exactRef ? [exactRef] : head.trim() ? ['--exclude=refs/stash', '--all', 'HEAD'] : ['--exclude=refs/stash', '--all']), '--topo-order', '-n', String(safeLimit + 1), '--date=iso-strict', '-z', '--pretty=format:%H%x1f%h%x1f%P%x1f%an%x1f%aI%x1f%s%x1e']);
+    // Keep History pages metadata-only. A single bulk change can otherwise
+    // exhaust Git's output buffer; Commit details reads file names on demand.
     const commits = this.parseCommitLog(output, refs);
     const result = { key, commits: this.layoutCommits(commits.slice(0, safeLimit)), hasMore: commits.length > safeLimit };
     this.historyCache = result;
@@ -231,7 +233,7 @@ export class GitClient {
     const ageDays = ({ '7d': 7, '30d': 30, '90d': 90 } as Record<string, number>)[filters.age || ''] || 0;
     const head = (await this.run(['rev-parse', '--verify', 'HEAD']).catch(() => '')).trim();
     if (!head && !branches.length && !tags.length) return { commits: [], hasMore: false };
-    const args = ['log', ...(exactRef ? [exactRef] : head ? ['--exclude=refs/stash', '--all', 'HEAD'] : ['--exclude=refs/stash', '--all']), '--topo-order', '-n', String(safeLimit + 1), '--date=iso-strict', '--name-only', '-z', '--pretty=format:%H%x1f%h%x1f%P%x1f%an%x1f%aI%x1f%s%x1e'];
+    const args = ['log', ...(exactRef ? [exactRef] : head ? ['--exclude=refs/stash', '--all', 'HEAD'] : ['--exclude=refs/stash', '--all']), '--topo-order', '-n', String(safeLimit + 1), '--date=iso-strict', '-z', '--pretty=format:%H%x1f%h%x1f%P%x1f%an%x1f%aI%x1f%s%x1e'];
     if (author) args.push(`--author=${author}`);
     if (ageDays) args.push(`--since=${new Date(Date.now() - ageDays * 86400000).toISOString()}`);
     let hashSearch = false;
@@ -262,20 +264,13 @@ export class GitClient {
   private parseCommitLog(output: string, refs: Map<string, GitRef[]>): CommitSummary[] {
     const recordPattern = /(?<![0-9a-f])([0-9a-f]{64}|[0-9a-f]{40})\x1f([0-9a-f]{4,64})\x1f([^\x1f]*)\x1f([^\x1f]*)\x1f([^\x1f]*)\x1f([^\x1e]*)\x1e/g;
     const matches = [...output.matchAll(recordPattern)];
-    return matches.map((match, index) => {
+    return matches.map((match) => {
       const hash = match[1] ?? '';
       const shortHash = match[2] ?? '';
       const parentText = match[3] ?? '';
       const author = match[4] ?? '';
       const date = match[5] ?? '';
       const subject = match[6] ?? '';
-      const start = (match.index ?? 0) + match[0].length;
-      const end = matches[index + 1]?.index ?? output.length;
-      const paths = output.slice(start, end)
-        .replace(/^\n+/, '')
-        .replace(/\n+$/, '')
-        .split('\0')
-        .filter(Boolean);
       return {
         hash,
         shortHash,
@@ -283,7 +278,6 @@ export class GitClient {
         date,
         subject,
         parents: parentText ? parentText.split(' ').filter(Boolean) : [],
-        paths,
         refs: refs.get(hash) ?? [],
         lane: 0,
         incomingLanes: [],
