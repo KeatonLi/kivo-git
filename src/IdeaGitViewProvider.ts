@@ -9,6 +9,7 @@ import { GitClient } from './git/GitClient';
 import type { CherryPickPreview, CommitDetails, PullStrategy, RepositorySnapshot, WorkflowFile, WorktreeSummary } from './git/types';
 import { SnapshotCoordinator } from './SnapshotCoordinator';
 import { PushReviewSession, type PendingPushReview } from './PushReviewSession';
+import { HistoryDiffQueue } from './HistoryDiffQueue';
 import { WorktreeReviewController, type WorktreeReviewMessage } from './WorktreeReviewController';
 import { isMessageAllowedOnSurface, KivoViewTypes, type KivoSurface, surfaceForViewType } from './viewLayout';
 
@@ -51,7 +52,8 @@ type WebviewMessage = WorktreeReviewMessage
   | { type: 'showFileHistory'; path: string }
   | { type: 'showBranchHistory'; branch: string }
   | { type: 'revealInExplorer'; path: string }
-  | { type: 'openCommitDiff'; hash: string; path: string; originalPath?: string; kind?: string }
+  | { type: 'openCommitDiff'; root: string; hash: string; path: string; preview: boolean }
+  | { type: 'cancelHistoryDiff' }
   | { type: 'captureCommitReview'; root: string; branch: string; head?: string; requestId: number; paths: string[] }
   | { type: 'commit' | 'commitAndPush'; root: string; branch: string; head?: string; message: string; paths: string[]; review: string }
   | { type: 'reuseCommitMessage'; draft: string }
@@ -119,6 +121,8 @@ export class IdeaGitViewProvider implements vscode.WebviewViewProvider, vscode.T
   private syncGeneration = 0;
   private commitLimit = HISTORY_PAGE_SIZE;
   private historyRef?: string;
+  private readonly historyDiffs = new HistoryDiffQueue();
+  private historyDiffDetails?: { root: string; hash: string; details: Promise<CommitDetails> };
   private historyPage?: { root: string; ref: string; requestId: number; previousLimit: number };
   private lastSnapshot?: RepositorySnapshot;
   private pendingHistoryPathFilter?: string;
@@ -202,7 +206,11 @@ export class IdeaGitViewProvider implements vscode.WebviewViewProvider, vscode.T
         this.views.delete(surface);
         this.readyViews.delete(surface);
         this.workflowSessions.delete(surface);
-        if (surface === 'history') this.worktreeReview.closeReview();
+        if (surface === 'history') {
+          this.worktreeReview.closeReview();
+          this.historyDiffs.clear();
+          this.historyDiffDetails = undefined;
+        }
         if (this.pushReview.current?.surface === surface) this.pushReview.clear();
       }
       this.configurePolling();
@@ -564,6 +572,8 @@ export class IdeaGitViewProvider implements vscode.WebviewViewProvider, vscode.T
   }
 
   private resetRepository(): void {
+    this.historyDiffs.clear();
+    this.historyDiffDetails = undefined;
     this.worktreeReview.reset();
     this.workflowSessions.clear();
     this.pushReview.clear();
@@ -638,6 +648,35 @@ export class IdeaGitViewProvider implements vscode.WebviewViewProvider, vscode.T
   private async handle(surface: KivoSurface, message: WebviewMessage): Promise<void> {
     if (!isMessageAllowedOnSurface(surface, message.type)) {
       await this.postToView(surface, { type: 'notice', phase: 'error', message: 'This action is not available in this Git tool window.' });
+      return;
+    }
+    if (message.type === 'cancelHistoryDiff') {
+      this.historyDiffs.clear();
+      return;
+    }
+    if (message.type === 'openCommitDiff') {
+      const view = this.views.get(surface);
+      if (!view || typeof message.preview !== 'boolean' || typeof message.root !== 'string' ||
+          typeof message.path !== 'string' || typeof message.hash !== 'string' ||
+          !/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/i.test(message.hash) ||
+          this.selectedWorkspace()?.uri.fsPath !== message.root) return;
+      try {
+        await this.historyDiffs.request(message, async () => {
+          const client = await this.getClient();
+          if (client.workspaceRoot !== message.root || this.selectedWorkspace()?.uri.fsPath !== message.root) return;
+          const details = await this.getHistoryDiffDetails(client, message.hash);
+          const file = details.files.find(item => item.path === message.path);
+          if (!file) throw new Error('That file is no longer in this commit’s changed-file list.');
+          return { client, details, file };
+        }, async ({ client, details, file }) => {
+          if (this.views.get(surface) !== view || this.selectedWorkspace()?.uri.fsPath !== message.root ||
+              (message.preview && (!view.visible ||
+                !vscode.workspace.getConfiguration('workbench.editor').get<boolean>('enablePreview', true)))) return;
+          await this.openCommitDiff(client, message.hash, file.path, file.originalPath, file.status, details, message.preview, message.preview);
+        });
+      } catch (error) {
+        await this.postToView(surface, { type: 'notice', phase: 'error', message: this.errorText(error) });
+      }
       return;
     }
     if (message.type === 'ready') {
@@ -880,7 +919,7 @@ export class IdeaGitViewProvider implements vscode.WebviewViewProvider, vscode.T
           return;
         case 'commitDetails':
           try {
-            const details = await client.commitDetails(message.hash);
+            const details = await this.getHistoryDiffDetails(client, message.hash, true);
             const view = this.views.get(surface);
             await this.postToView(surface, {
               type: 'commitDetails',
@@ -945,9 +984,6 @@ export class IdeaGitViewProvider implements vscode.WebviewViewProvider, vscode.T
           return;
         case 'revealInExplorer':
           await vscode.commands.executeCommand('revealInExplorer', this.workspaceFileUri(message.path));
-          return;
-        case 'openCommitDiff':
-          await this.openCommitDiff(client, message.hash, message.path, message.originalPath, message.kind);
           return;
         case 'workflowRequest': {
           if (!Number.isSafeInteger(message.requestId) || message.requestId < 0) return;
@@ -1889,7 +1925,18 @@ export class IdeaGitViewProvider implements vscode.WebviewViewProvider, vscode.T
     await vscode.commands.executeCommand('vscode.diff', oldUri, newUri, `${file.path} (${file.oldRevision.slice(0, 7)} ↔ ${file.newRevision.slice(0, 7)})`, { preview: false, preserveFocus: true });
   }
 
-  private async openCommitDiff(client: GitClient, hash: string, filePath: string, originalPath?: string, kind?: string, loadedDetails?: CommitDetails, preserveFocus = false): Promise<void> {
+  private getHistoryDiffDetails(client: GitClient, hash: string, refresh = false): Promise<CommitDetails> {
+    const previous = this.historyDiffDetails;
+    if (!refresh && previous?.root === client.workspaceRoot && previous.hash === hash) return previous.details;
+    const entry = { root: client.workspaceRoot, hash, details: client.commitDetails(hash) };
+    this.historyDiffDetails = entry;
+    void entry.details.catch(() => {
+      if (this.historyDiffDetails === entry) this.historyDiffDetails = undefined;
+    });
+    return entry.details;
+  }
+
+  private async openCommitDiff(client: GitClient, hash: string, filePath: string, originalPath?: string, kind?: string, loadedDetails?: CommitDetails, preserveFocus = false, preview = false): Promise<void> {
     const details = loadedDetails || await client.commitDetails(hash);
     if (this.selectedWorkspace()?.uri.fsPath !== client.workspaceRoot) return;
     const parent = details.parents[0];
@@ -1899,7 +1946,7 @@ export class IdeaGitViewProvider implements vscode.WebviewViewProvider, vscode.T
     const currentUri = kind === 'D'
       ? this.revisionUri(filePath, 'empty=1')
       : this.revisionUri(filePath, `commit=${encodeURIComponent(hash)}`);
-    await vscode.commands.executeCommand('vscode.diff', oldUri, currentUri, `${filePath} (${hash.slice(0, 8)} · ${details.subject})`, { preview: false, preserveFocus });
+    await vscode.commands.executeCommand('vscode.diff', oldUri, currentUri, `${filePath} (${hash.slice(0, 8)} · ${details.subject})`, { preview, preserveFocus });
   }
 
   private configurePolling(): void {

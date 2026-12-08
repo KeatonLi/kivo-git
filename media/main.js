@@ -175,6 +175,7 @@ let lastSnapshot = '';
 let historySearchTimer;
 let previewTimer;
 let diffReturn;
+let historyDiffContext;
 let commitDetailTimer;
 let dragAvatar;
 let activeLogResize;
@@ -1185,6 +1186,12 @@ function renderOperationFailure() {
 
 function render() {
   const s = ui.snapshot;
+  if (surface === 'history') {
+    const context = s && ui.selectedCommitHash && !ui.historyFocusMode && !ui.workflow && !ui.pushReview && !ui.worktreeReview
+      ? JSON.stringify([s.root, ui.selectedCommitHash]) : undefined;
+    if (historyDiffContext !== undefined && historyDiffContext !== context) post('cancelHistoryDiff');
+    historyDiffContext = context;
+  }
   if (!s) {
     app.innerHTML = ui.repositoryLoading ? renderRepositoryLoading() : renderRepositoryEmpty();
     bind();
@@ -2292,7 +2299,7 @@ function renderCommitFileTree(node, reading, depth = 0, parentPath = '') {
     const current = file.path === reading.path;
     const tabStop = current || (!reading.path && !reading.firstSeen);
     reading.firstSeen = true;
-    return `<button class="commit-file tree-file" style="--tree-indent:${indent}px" tabindex="${tabStop ? 0 : -1}" ${current ? 'aria-current="true"' : ''} data-commit-file="${escapeHtml(file.path)}" data-commit-kind="${escapeHtml(file.status)}" data-commit-original="${escapeHtml(file.originalPath || '')}" title="Open diff for ${escapeHtml(file.path)}">${renderFileTypeIcon(file, ui.commitDetails?.fileIcons)}<span class="commit-file-name">${escapeHtml(file.leaf)}</span><span class="status ${kind}">${escapeHtml(file.status)}</span></button>`;
+    return `<button class="commit-file tree-file" style="--tree-indent:${indent}px" tabindex="${tabStop ? 0 : -1}" ${current ? 'aria-current="true"' : ''} data-commit-file="${escapeHtml(file.path)}" data-commit-kind="${escapeHtml(file.status)}" data-commit-original="${escapeHtml(file.originalPath || '')}" title="Preview diff for ${escapeHtml(file.path)} · Enter or double-click to pin">${renderFileTypeIcon(file, ui.commitDetails?.fileIcons)}<span class="commit-file-name">${escapeHtml(file.leaf)}</span><span class="status ${kind}">${escapeHtml(file.status)}</span></button>`;
   }).join('')}`;
 }
 
@@ -3663,19 +3670,18 @@ function bind() {
     const target = commits[Math.max(0, Math.min(commits.length - 1, next))];
     if (target && target.hash !== event.currentTarget.dataset.commit) selectCommit(target.hash, { focus: true, immediate: false, range: event.shiftKey, toggle: event.shiftKey && (event.ctrlKey || event.metaKey) });
   });
-  once('[data-commit-file]', 'click', (event) => {
-    const button = event.currentTarget;
-    if (!ui.selectedCommitHash) return;
+  const requestHistoryDiff = (button, preview) => {
+    const root = ui.snapshot?.root, hash = ui.selectedCommitHash, path = button.dataset.commitFile;
+    if (!root || !hash || !path) return;
     button.focus({ preventScroll: true });
     rememberHistoryFile(button);
-    rememberDiffReturn('data-commit-file', button.dataset.commitFile, ui.selectedCommitHash);
-    post('openCommitDiff', {
-      hash: ui.selectedCommitHash,
-      path: button.dataset.commitFile,
-      originalPath: button.dataset.commitOriginal || undefined,
-      kind: button.dataset.commitKind
-    });
+    if (!preview) rememberDiffReturn('data-commit-file', path, hash);
+    post('openCommitDiff', { root, hash, path, preview });
+  };
+  once('[data-commit-file]', 'click', (event) => {
+    if (event.detail <= 1) requestHistoryDiff(event.currentTarget, event.detail !== 0);
   });
+  once('[data-commit-file]', 'dblclick', event => requestHistoryDiff(event.currentTarget, false));
   once('[data-commit-file]', 'focus', event => rememberHistoryFile(event.currentTarget));
   once('[data-commit-file]', 'keydown', (event) => {
     if (event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
@@ -3685,7 +3691,11 @@ function bind() {
     const next = event.key === 'Home' ? 0 : event.key === 'End' ? files.length - 1
       : current + (event.key === 'ArrowDown' ? 1 : -1);
     event.preventDefault();
-    files[clamp(next, 0, files.length - 1)]?.focus();
+    const target = files[clamp(next, 0, files.length - 1)];
+    if (target && target !== event.currentTarget) {
+      target.focus();
+      requestHistoryDiff(target, true);
+    }
   });
   once('.history-actions-overflow', 'keydown', (event) => {
     if (event.defaultPrevented || event.isComposing) return;
