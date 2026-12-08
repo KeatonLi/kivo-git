@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.7.3 - 2026-12-08
+
+- Make the divider between commit details and changed files easier to grab, and keep it under the pointer without jumping when a drag starts.
+- Enter the Commit file list with one Tab stop, identify files with both staged and unstaged edits, and keep the draft readable in short sidebars.
+- Open Push review on a safe focus target, return to the control that opened it, and page through outgoing commits without changing the reviewed destination.
+- In narrow History layouts, distinguish the checked-out branch from the ref being viewed. Remove individual filters without resetting search.
+- Explain what blocks Stash restoration, preserve the preview on failure, and move deletion into Stash options with its existing confirmation.
+
 ## 0.7.2 - 2026-12-08
 
 - Recheck the selected files before creating a reviewed commit; changes to the selected contents require another review without clearing the draft.
