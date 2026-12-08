@@ -196,6 +196,7 @@
             setTimeout(() => emit({ type: 'commitReviewCaptured', requestId: message.requestId, root: message.root, review: 'a'.repeat(64) }), 15);
           }
           if (message.type === 'searchHistory') {
+            if (window.__holdHistorySearch) return;
             const { query = '', author = '', path = '', age = 'all' } = message.filters || {};
             const needle = query.trim().toLowerCase();
             const matches = (window.__completeHistory || fixture.commits).filter((commit) => {

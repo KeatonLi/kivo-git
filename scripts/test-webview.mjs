@@ -15,6 +15,7 @@ import { verifyCommitUx } from './commit-ux-regressions.mjs';
 import { verifyPushUx } from './push-ux-regressions.mjs';
 import { verifyHistoryUx } from './history-ux-regressions.mjs';
 import { verifyHistorySplitters } from './history-splitter-regressions.mjs';
+import { verifyStableHistorySearch } from './history-search-stability.mjs';
 import { verifyHistoryGap } from './history-gap-regressions.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -234,6 +235,7 @@ try {
   await verifyHistorySplitters(page, query => openSurface(page, query));
   await verifyHistoryViewportCoverage(page, query => openSurface(page, query));
   await verifyHistoryGap(page, query => openSurface(page, query));
+  await verifyStableHistorySearch(page, query => openSurface(page, query));
   await verifyCommitUx(page, query => openSurface(page, query));
   await verifyPushUx(page, query => openSurface(page, query));
   await verifyHistoryUx(page, query => openSurface(page, query));
