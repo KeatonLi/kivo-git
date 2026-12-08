@@ -96,6 +96,78 @@ export async function verifyHistorySelection(page, openSurface) {
         assert.equal(await page.evaluate(() => window.__vscodeMessages.filter(message => message.type === 'cherryPick').length), 0, 'Cancel must not execute Git.');
       }
     }],
+    ['two graph commits open a pinned, swappable, read-only comparison and return to the same selection', async () => {
+      await openSurface('surface=history');
+      await page.setViewportSize({ width: 1100, height: 550 });
+      await page.evaluate(() => {
+        const oid = index => (index + 10000).toString(16).padStart(40, '0');
+        const sample = fixture.commits[1];
+        fixture.commits = Array.from({ length: 40 }, (_, index) => ({ ...sample, hash: oid(index), shortHash: oid(index).slice(-7),
+          subject: `Comparable commit ${index}`, parents: index < 39 ? [oid(index + 1)] : [], refs: [] }));
+        fixture.headOid = fixture.commits[0].hash;
+        fixture.commitsHasMore = false;
+        emit({ type: 'snapshot', payload: fixture });
+        document.querySelector('[data-graph-list]').scrollTop = 310;
+      });
+      const eligible = await page.waitForFunction(() => {
+        const bounds = document.querySelector('[data-graph-list]').getBoundingClientRect();
+        const visible = [...document.querySelectorAll('[data-commit]')].filter(item => {
+          const row = item.getBoundingClientRect();
+          return row.top >= bounds.top && row.bottom <= bounds.bottom;
+        }).slice(0, 2).map(item => item.dataset.commit);
+        return visible.length === 2 ? visible : false;
+      });
+      const [first, second] = await eligible.jsonValue();
+      await eligible.dispose();
+      await row(page, first).click();
+      await row(page, second).click({ modifiers: ['Control'] });
+      const compare = page.getByRole('menuitem', { name: 'Compare Commits…' });
+      const readTop = () => page.locator('[data-graph-list]').evaluate(list => list.scrollTop);
+      await row(page, second).press('Shift+F10');
+      const scrollTop = await readTop();
+      assert.ok(scrollTop > 0, 'The graph is already scrolled when comparison opens.');
+      await compare.click();
+      const dialog = page.getByRole('dialog', { name: 'Compare commits' });
+      const ids = () => dialog.locator('.commit-comparison-endpoint code').evaluateAll(items => items.map(item => item.title));
+      const route = dialog.locator('.commit-comparison-route');
+      await route.waitFor();
+      assert.deepEqual(await ids(), [second, first]);
+      await page.evaluate(() => emit({ type: 'snapshot', payload: { ...fixture, headOid: 'd'.repeat(40) } }));
+      assert.deepEqual(await ids(), [second, first], 'Refreshing HEAD cannot replace either pinned commit.');
+
+      const rows = dialog.locator('[data-workflow-file]');
+      assert.equal(await rows.count(), 204, 'The binary entry is visible without a misleading text diff.');
+      assert.equal(await dialog.getByText('Binary • No text diff').count(), 1);
+      assert.equal(await rows.filter({ hasText: 'File0.tsx' }).getAttribute('tabindex'), '0');
+      await rows.first().focus();
+      await page.keyboard.press('End');
+      assert.equal(await page.evaluate(() => document.activeElement?.dataset.workflowFile), 'src/shared/File204.tsx');
+      await page.keyboard.press('Enter');
+      const diff = await page.evaluate(() => window.__vscodeMessages.filter(message => message.type === 'openWorkflowDiff').at(-1));
+      assert.equal(diff.path, 'src/shared/File204.tsx');
+      assert.equal(await dialog.count(), 1);
+      await page.keyboard.press('Tab');
+      assert.equal(await page.evaluate(() => document.activeElement?.dataset.action), 'swap-compared-commits');
+      await page.keyboard.press('Enter');
+      await route.waitFor();
+      assert.deepEqual(await ids(), [first, second]);
+      const requests = await page.evaluate(() => window.__vscodeMessages.filter(message => message.type === 'workflowRequest' && message.kind === 'compareCommits'));
+      assert.deepEqual(requests.map(request => request.hashes), [[second, first], [first, second]]);
+      assert.notEqual(requests[0].requestId, requests[1].requestId);
+      await page.evaluate(request => emit({ ...request, payload: null, type: 'workflowResult' }), requests[0]);
+      assert.deepEqual(await ids(), [first, second], 'A replaced request cannot overwrite the swapped view.');
+      await page.keyboard.press('Escape');
+      await page.waitForFunction(hash => document.activeElement?.dataset.commit === hash, second);
+      assert.equal(await selected(page).count(), 2);
+      assert.ok(Math.abs(await readTop() - scrollTop) <= 1, 'Returning to the graph preserves its reading position.');
+
+      await page.locator('[data-action="compare-selected-commits"]').click();
+      await route.waitFor();
+      await page.evaluate(() => emit({ type: 'snapshot', payload: { ...fixture, root: '/workspace/another-repo' } }));
+      assert.equal(await dialog.count(), 0, 'The pinned pair is scoped to its originating repository.');
+      const mutations = await page.evaluate(() => window.__vscodeMessages.filter(message => ['checkout', 'checkoutRevision', 'cherryPick', 'commit', 'commitAndPush', 'stashCreate', 'stashApply'].includes(message.type)));
+      assert.deepEqual(mutations, []);
+    }],
     ['right-button dragging selects a range and offers batch cherry-pick on release', async () => {
       await openSurface('surface=history');
       await page.setViewportSize({ width: 1280, height: 720 });

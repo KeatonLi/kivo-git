@@ -1818,6 +1818,13 @@ body.commit-zone-resizing, body.commit-zone-resizing * { cursor: row-resize !imp
 .workflow-tabs button { padding: 7px 6px; background: transparent; color: var(--muted); cursor: pointer; font-size: 11px; }
 .workflow-tabs [aria-selected="true"] { color: var(--vscode-foreground); box-shadow: inset 0 -2px var(--vscode-focusBorder, var(--accent)); }
 .workflow-files { padding: 6px 0 10px; }
+.commit-comparison-endpoint { flex: 1 1 0; min-width: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 8px; }
+.commit-comparison-endpoint small { color: var(--vscode-descriptionForeground); }
+.commit-comparison-endpoint strong { flex: 0 0 100%; }
+.commit-comparison-directory h3 { margin: 5px 0 2px; padding: 4px 6px; font-size: 11px; color: var(--vscode-descriptionForeground); overflow-wrap: anywhere; }
+.commit-comparison-binary { cursor: default; }
+.commit-comparison-binary small { margin-inline-start: auto; flex: none; color: var(--vscode-descriptionForeground); }
+
 .workflow-commit { display: flex; gap: 9px; padding: 7px 0; align-items: baseline; font-size: 11px; }
 .workflow-commit code { flex: 0 0 auto; font-size: 10px; color: var(--muted); }
 .workflow-commit span { min-width: 0; overflow-wrap: anywhere; }

@@ -3,7 +3,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import path from 'node:path';
 import { CheckoutError } from './checkout';
 import { parsePorcelainV2 } from './statusParser';
-import type { BranchComparison, CherryPickPreview, GitOperationState, StashDetails, StashEntry, WorkflowFile } from './types';
+import type { BranchComparison, CherryPickPreview, CommitComparison, GitOperationState, StashDetails, StashEntry, WorkflowFile } from './types';
 
 type Runner = (args: string[], options?: { env?: NodeJS.ProcessEnv }) => Promise<string>;
 const stashOperationSuffix = / \[Kivo operation [0-9a-f]{32}\]$/;
@@ -54,6 +54,40 @@ export class GitWorkflows {
     ]);
     return { currentName: name, targetName: ref.replace(/^refs\/(heads|remotes|tags)\//, ''), currentOid, targetOid,
       current, target, files: this.parseFiles(diff, currentOid, targetOid) };
+  }
+
+  async compareCommits(hashes: string[]): Promise<CommitComparison> {
+    if (!Array.isArray(hashes) || hashes.length !== 2 || hashes[0] === hashes[1] ||
+        hashes.some(hash => typeof hash !== 'string' || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(hash))) {
+      throw new Error('Select exactly two different commits to compare.');
+    }
+    const readCommit = async (hash: string) => {
+      const verified = await this.run(['rev-parse', '--verify', '--end-of-options', `${hash}^{commit}`]).then(
+        output => output.trim(), () => '');
+      if (verified !== hash) throw new Error('One of these commits is no longer available. Select two commits again.');
+      const subject = (await this.run(['show', '-s', '--no-show-signature', '--format=%s', hash, '--'])).trimEnd();
+      return { hash, subject };
+    };
+    const [left, right] = await Promise.all([readCommit(hashes[0]!), readCommit(hashes[1]!)]);
+    const options = ['--no-ext-diff', '--no-textconv', '-M', '-z'];
+    const [diff, stats] = await Promise.all([
+      this.run(['diff', '--name-status', ...options, left.hash, right.hash, '--']),
+      this.run(['diff', '--numstat', ...options, left.hash, right.hash, '--'])
+    ]);
+    const binary = new Set<string>();
+    const records = stats.split('\0');
+    for (let index = 0; index < records.length; index++) {
+      // NUL-form numstat writes a rename as counts, empty path, old path, new path.
+      // Count columns contain the only two tabs we split on, even for odd filenames.
+      const match = /^([^\t]*)\t([^\t]*)\t([\s\S]*)$/.exec(records[index]!);
+      if (!match) continue;
+      let file = match[3];
+      if (!file) { index += 2; file = records[index]; }
+      if (file && match[1] === '-' && match[2] === '-') binary.add(file);
+    }
+    const files = this.parseFiles(diff, left.hash, right.hash);
+    for (const file of files) if (binary.has(file.path)) file.binary = true;
+    return { left, right, files };
   }
 
   async cherryPickPreview(hashes: string[]): Promise<CherryPickPreview> {

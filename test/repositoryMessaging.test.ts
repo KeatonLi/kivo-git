@@ -1,7 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 
-const { clipboard, textDocuments } = vi.hoisted(() => ({ clipboard: vi.fn().mockResolvedValue(undefined), textDocuments: [] as unknown[] }));
-vi.mock('vscode', () => ({ window: { showErrorMessage: vi.fn() }, env: { clipboard: { writeText: clipboard } }, workspace: { textDocuments } }));
+const { clipboard, textDocuments, vscodeCommand } = vi.hoisted(() => ({
+  clipboard: vi.fn().mockResolvedValue(undefined), textDocuments: [] as unknown[], vscodeCommand: vi.fn().mockResolvedValue(undefined)
+}));
+vi.mock('vscode', () => ({ window: { showErrorMessage: vi.fn() }, env: { clipboard: { writeText: clipboard } },
+  workspace: { textDocuments }, commands: { executeCommand: vscodeCommand }, Uri: { from: (components: unknown) => components } }));
 
 import { IdeaGitViewProvider } from '../src/IdeaGitViewProvider';
 
@@ -105,6 +108,46 @@ describe('repository workflow message routing', () => {
     expect(post).toHaveBeenCalledWith('changes', {
       type: 'workflowResult', root, requestId: 1, payload: [{ hash: 'saved', subject: 'Work in progress' }]
     });
+  });
+
+  it('opens native diffs only for the latest pinned commit comparison files', async () => {
+    const { provider, root, post } = harness();
+    const left = 'a'.repeat(40), right = 'b'.repeat(40);
+    const compareCommits = vi.fn(async (hashes: string[]) => ({
+      left: { hash: hashes[0], subject: 'Left' }, right: { hash: hashes[1], subject: 'Right' },
+      files: [
+        { path: 'new name.txt', originalPath: 'old name.txt', status: 'R', oldRevision: hashes[0], newRevision: hashes[1] },
+        { path: 'asset.bin', status: 'M', binary: true, oldRevision: hashes[0], newRevision: hashes[1] }
+      ]
+    }));
+    provider.getClient.mockResolvedValue({ workspaceRoot: root, workflows: { compareCommits } });
+    const request = { type: 'workflowRequest', kind: 'compareCommits', root, requestId: 1, hashes: [left, right] };
+    const open = { type: 'openWorkflowDiff', root, requestId: 1, path: 'new name.txt' };
+    vscodeCommand.mockClear();
+    await provider.handle('history', request);
+    expect(post).toHaveBeenLastCalledWith('history', expect.objectContaining({ type: 'workflowResult', requestId: 1 }));
+    await provider.handle('history', { ...open, path: 'unreviewed.txt' });
+    await provider.handle('history', { ...open, path: 'asset.bin' });
+    await provider.handle('history', { ...open, root: `${root}-other` });
+    expect(vscodeCommand).not.toHaveBeenCalled();
+    await provider.handle('history', open);
+    expect(vscodeCommand).toHaveBeenCalledWith(
+      'vscode.diff',
+      expect.objectContaining({ path: '/old name.txt', query: expect.stringContaining(`commit=${left}&repo=`) }),
+      expect.objectContaining({ path: '/new name.txt', query: expect.stringContaining(`commit=${right}&repo=`) }),
+      expect.any(String), expect.objectContaining({ preserveFocus: true })
+    );
+    await provider.handle('history', { ...request, requestId: 2, hashes: [right, left] });
+    vscodeCommand.mockClear();
+    await provider.handle('history', open);
+    expect(vscodeCommand).not.toHaveBeenCalled();
+    await provider.handle('history', { ...open, requestId: 2 });
+    expect(vscodeCommand).toHaveBeenCalledWith('vscode.diff',
+      expect.objectContaining({ query: expect.stringContaining(`commit=${right}&repo=`) }),
+      expect.objectContaining({ query: expect.stringContaining(`commit=${left}&repo=`) }), expect.any(String), expect.any(Object));
+    await provider.handle('history', { type: 'closeWorkflow', requestId: 2 });
+    await provider.handle('history', { ...open, requestId: 2 });
+    expect(vscodeCommand).toHaveBeenCalledOnce();
   });
 
   it('ends a rejected request without reading another repository', async () => {

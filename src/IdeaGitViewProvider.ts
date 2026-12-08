@@ -17,7 +17,7 @@ type WebviewMessage = WorktreeReviewMessage
   | { type: 'openWorktree'; root: string; branch: string }
   | { type: 'chooseWorktree'; root: string }
   | { type: 'createWorktree'; root: string; startPoint: string }
-  | { type: 'workflowRequest'; root: string; requestId: number; kind: 'compare' | 'stashes' | 'stashDetails' | 'cherryPick'; branch?: string; remote?: boolean; hash?: string; hashes?: string[] }
+  | { type: 'workflowRequest'; root: string; requestId: number; kind: 'compare' | 'compareCommits' | 'stashes' | 'stashDetails' | 'cherryPick'; branch?: string; remote?: boolean; hash?: string; hashes?: string[] }
   | { type: 'cherryPick'; root: string; requestId: number }
   | { type: 'closeWorkflow'; requestId: number }
   | { type: 'openWorkflowDiff'; root: string; requestId: number; path: string }
@@ -963,6 +963,9 @@ export class IdeaGitViewProvider implements vscode.WebviewViewProvider, vscode.T
             if (message.kind === 'compare' && typeof message.branch === 'string') {
               payload = await client.workflows.compare(`refs/${message.remote ? 'remotes' : 'heads'}/${message.branch}`);
               session.files = payload.files;
+            } else if (message.kind === 'compareCommits' && surface === 'history' && Array.isArray(message.hashes)) {
+              payload = await client.workflows.compareCommits(message.hashes);
+              session.files = payload.files;
             } else if (message.kind === 'stashDetails' && typeof message.hash === 'string') {
               payload = await client.workflows.stashDetails(message.hash);
               session.files = payload.files;
@@ -994,7 +997,7 @@ export class IdeaGitViewProvider implements vscode.WebviewViewProvider, vscode.T
           const session = this.workflowSessions.get(surface);
           if (!session || session.root !== client.workspaceRoot || message.root !== session.root || message.requestId !== session.id) return;
           const file = session.files.find(file => file.path === message.path);
-          if (!file) return;
+          if (!file || file.binary) return;
           await this.openWorkflowFileDiff(session.root, file);
           return;
         }
