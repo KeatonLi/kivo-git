@@ -18,7 +18,7 @@ async function handlers() {
   runInNewContext(await readFile('media/change-selection.js', 'utf8'), context);
   const source = await readFile('media/main.js', 'utf8');
   const ast = ts.createSourceFile('main.js', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
-  const names = new Set(['changeSelection', 'orderedPaths', 'setSelection', 'commitBlocker', 'canReviewCommitPush', 'commit', 'submitReviewedCommit', 'handleAction', 'renderSelectionStatus', 'runFileContextAction', 'matchesChangeFilter',
+  const names = new Set(['changeSelection', 'orderedPaths', 'setSelection', 'commitBlocker', 'canReviewCommitPush', 'commitReviewScope', 'commit', 'receiveCommitReview', 'submitReviewedCommit', 'handleAction', 'renderSelectionStatus', 'runFileContextAction', 'matchesChangeFilter',
     'recordCommitPushOutcome', 'reconcileCommitPushOutcomes', 'commitPushContextKey', 'commitPushStatusRows']);
   const handlers = ast.statements.filter((node) => ts.isFunctionDeclaration(node) && node.name && names.has(node.name.text));
   runInNewContext(handlers.map((node) => node.getText(ast)).join('\n'), context);
@@ -79,9 +79,15 @@ describe('commit interaction safety', () => {
     context.handleAction('clear-hidden-selection');
     context.commit();
     expect(context.ui.commitReviewOpen).toBe(true);
-    expect(context.post).not.toHaveBeenCalled();
+    expect(context.post).toHaveBeenCalledExactlyOnceWith('captureCommitReview', { root: '/repo', branch: 'topic', head: 'a'.repeat(40), requestId: 1, paths: ['visible.txt'] });
     context.submitReviewedCommit();
-    expect(context.post).toHaveBeenCalledWith('commit', { root: '/repo', branch: 'topic', head: 'a'.repeat(40), message: 'message', paths: ['visible.txt'] });
+    expect(context.post).toHaveBeenCalledTimes(1);
+    context.receiveCommitReview({ root: '/repo', requestId: 0, review: 'a'.repeat(64) });
+    context.submitReviewedCommit();
+    expect(context.post).toHaveBeenCalledTimes(1);
+    context.receiveCommitReview({ root: '/repo', requestId: 1, review: 'a'.repeat(64) });
+    context.submitReviewedCommit();
+    expect(context.post).toHaveBeenLastCalledWith('commit', { root: '/repo', branch: 'topic', head: 'a'.repeat(40), message: 'message', paths: ['visible.txt'], review: 'a'.repeat(64) });
   });
 
   it('only starts push review from the explicit choice after a valid local review', async () => {
@@ -93,6 +99,8 @@ describe('commit interaction safety', () => {
     expect(context.ui.commitReviewOpen).not.toBe(true);
     context.ui.snapshot.identity.ready = true;
     context.commit();
+    context.receiveCommitReview({ root: '/repo', requestId: 1, review: 'a'.repeat(64) });
+    context.post.mockClear();
     context.ui.snapshot.changes[1].kind = 'conflict';
     context.submitReviewedCommit(true);
     expect(context.post).not.toHaveBeenCalled();
@@ -103,7 +111,7 @@ describe('commit interaction safety', () => {
     expect(context.post).not.toHaveBeenCalled();
     context.ui.snapshot.remotes = ['origin'];
     context.submitReviewedCommit(true);
-    expect(context.post).toHaveBeenCalledExactlyOnceWith('commitAndPush', { root: '/repo', branch: 'topic', head: 'a'.repeat(40), message: 'message', paths: ['visible.txt'] });
+    expect(context.post).toHaveBeenCalledExactlyOnceWith('commitAndPush', { root: '/repo', branch: 'topic', head: 'a'.repeat(40), message: 'message', paths: ['visible.txt'], review: 'a'.repeat(64) });
   });
 
   it('preserves drafts while clearing selection and explains full-file semantics', async () => {

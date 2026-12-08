@@ -1,6 +1,6 @@
 import { CheckoutError, GitCommandError, WorktreeCreationError, WorktreeRemovalError } from './git/checkout';
 
-import type { OccupiedWorktree } from './git/checkout';
+import type { OccupiedWorktree, RemainingChange } from './git/checkout';
 import { SyncError } from './git/syncRecovery';
 
 export type RecoveryAction = 'openWorktree' | 'reviewWorktree' | 'stashes' | 'changes' | 'details' | 'copy' | 'refresh' | 'retryFetch' | 'setUpstream' | 'viewBranch';
@@ -18,6 +18,7 @@ export interface OperationFailure {
   upstream?: string;
   explanation?: string;
   occupiedWorktree?: OccupiedWorktree;
+  stashRemainder?: { count: number; preview: RemainingChange[] };
   sync?: { code: SyncError['code']; phase: SyncError['phase']; fetched: boolean; ahead?: number; behind?: number };
 }
 
@@ -58,8 +59,22 @@ export function operationFailure(error: unknown, context: { id: number; root: st
   const command = error instanceof GitCommandError ? error : undefined;
   const message = error instanceof Error ? error.message : String(error);
   const removalState = removal?.actual;
+  const remainder = issue?.code === 'stash-incomplete' ? issue.remainingChanges : undefined;
+  const safeRemainder = (limit: number) => remainder?.slice(0, limit).map(change => {
+    const safePath = redactGitDetail(change.path).replace(/[\u0000-\u001f\u007f]/g, char => JSON.stringify(char).slice(1, -1));
+    return { ...change, path: safePath.length > 240 ? `${safePath.slice(0, 239)}…` : safePath };
+  }) ?? [];
   let details = issue?.details || message;
-  if (creation) {
+  if (remainder) {
+    const files = safeRemainder(20);
+    details = [details,
+      ...(issue?.targetBranch ? [`Switch to ${issue.targetBranch} was not attempted.`] : []),
+      ...(issue?.actualBranch ? [`Current checkout: ${issue.actualBranch}`] : []),
+      `Remaining paths: ${remainder.length} (Git index and working-tree status)`,
+      ...files.map(change => `${change.indexStatus}${change.workingTreeStatus} ${change.path}`),
+      ...(remainder.length > files.length ? [`… plus ${remainder.length - files.length} more; open Changes for the working tree.`] : [])
+    ].join('\n');
+  } else if (creation) {
     details = [creation.message,
       ...(creation.created ? [`Registered path: ${creation.created.path}`, `Actual checkout: ${creation.created.branch || 'detached or unavailable'}`] : []),
       ...(creation.actualBranch ? [`Local branch: ${creation.actualBranch.name} (${creation.actualBranch.oid})`] : []),
@@ -83,7 +98,12 @@ export function operationFailure(error: unknown, context: { id: number; root: st
   const worktreePath = occupiedWorktree?.path || issue?.worktreePath || sync?.worktreePath ||
     (inspectedTree && !inspectedTree.bare && inspectedTree.prunable === undefined ? inspectedTree.path : undefined);
   const targetBranch = issue?.targetBranch || sync?.branch;
-  const guidance = sync ? syncGuidance(sync) : occupiedWorktree ? {
+  const guidance = sync ? syncGuidance(sync) : remainder ? {
+    explanation: issue?.targetBranch
+      ? 'Branch switch stopped before checkout. Open Changes to inspect what remains before retrying.'
+      : 'The saved stash is kept. Open Changes to inspect what remains in the working tree.',
+    actions: ['changes'] as RecoveryAction[]
+  } : occupiedWorktree ? {
     explanation: occupiedWorktree.status === 'live'
       ? 'The current window stays on its branch. Open the other worktree to continue, or review its changes here.'
       : 'Git still has this worktree registered, but Kivo cannot open it. Check whether the directory was moved or disconnected, then refresh. Kivo will not remove it.',
@@ -103,6 +123,7 @@ export function operationFailure(error: unknown, context: { id: number; root: st
     ...(sync?.upstream ? { upstream: sync.upstream } : {}),
     ...(guidance ? { explanation: guidance.explanation } : {}),
     ...(sync ? { sync: { code: sync.code, phase: sync.phase, fetched: sync.fetched, ahead: sync.ahead, behind: sync.behind } } : {}),
+    ...(remainder ? { stashRemainder: { count: remainder.length, preview: safeRemainder(3) } } : {}),
     ...(issue?.stashHash ? { stashHash: issue.stashHash } : {}),
     ...(issue?.actualBranch ? { actualBranch: issue.actualBranch } : {}) };
 }

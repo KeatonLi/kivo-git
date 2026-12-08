@@ -117,9 +117,12 @@ const ui = {
   fileContextMenu: undefined,
   listMenuId: undefined,
   focusedPath: initialRepositoryState.focusedPath,
+  historyFile: initialRepositoryState.historyFile,
   selectionAnchor: undefined,
   commitMessage: initialRepositoryState.commitMessage || '',
   commitReviewOpen: false,
+  commitReview: undefined,
+  commitReviewSequence: 0,
   commitPushOutcomes: new Map(),
   pushReview: undefined,
   pushPreparing: undefined,
@@ -160,6 +163,7 @@ const ui = {
 let lastSnapshot = '';
 let historySearchTimer;
 let previewTimer;
+let diffReturn;
 let commitDetailTimer;
 let dragAvatar;
 let activeLogResize;
@@ -334,6 +338,7 @@ function serializeRepositoryState() {
     selected: [...ui.selected],
     collapsed: [...ui.collapsed],
     focusedPath: ui.focusedPath,
+    historyFile: ui.historyFile,
     changeQuery: ui.changeQuery,
     changeFilter: ui.changeFilter,
     changeSearchOpen: ui.changeSearchOpen,
@@ -387,6 +392,7 @@ function restoreRepositoryState(root, state = {}) {
   ui.selected = new Set(state.selected || []);
   ui.collapsed = new Set(state.collapsed || []);
   ui.focusedPath = state.focusedPath;
+  ui.historyFile = state.historyFile;
   ui.changeQuery = state.changeQuery || '';
   const savedChangeFilter = state.changeFilter || state.changeKindFilter;
   ui.changeFilter = ['all', 'staged', 'worktree', 'modified', 'added', 'deleted', 'renamed', 'untracked', 'conflict'].includes(savedChangeFilter)
@@ -396,6 +402,7 @@ function restoreRepositoryState(root, state = {}) {
   ui.selectionAnchor = undefined;
   ui.commitMessage = state.commitMessage || '';
   ui.commitReviewOpen = false;
+  ui.commitReview = undefined;
   ui.pushReview = undefined;
   ui.pushPreparing = undefined;
   clearPushCommitPreview(true);
@@ -846,6 +853,7 @@ function setSelection(path, checked, range = false) {
 }
 
 function postDiff(button, preview = false) {
+  if (!preview) rememberDiffReturn('data-diff', button.dataset.diff);
   post('openDiff', {
     path: button.dataset.diff,
     originalPath: button.dataset.originalPath || undefined,
@@ -853,6 +861,31 @@ function postDiff(button, preview = false) {
     preview
   });
 }
+
+function rememberDiffReturn(attribute, path, commit) {
+  diffReturn = { root: ui.snapshot?.root, attribute, path, commit, left: false };
+}
+
+window.addEventListener('blur', () => {
+  if (diffReturn) diffReturn.left = true;
+});
+window.addEventListener('focus', () => {
+  const origin = diffReturn;
+  if (!origin?.left) return;
+  // Let a click that activates the webview choose its own target first.
+  requestAnimationFrame(() => {
+    if (diffReturn !== origin) return;
+    diffReturn = undefined;
+    if (document.activeElement !== document.body || origin.root !== ui.snapshot?.root ||
+        (origin.commit && origin.commit !== ui.selectedCommitHash)) return;
+    const button = fileButton(origin.attribute, origin.path);
+    if (button?.getClientRects().length && !button.closest('[inert]')) button.focus({ preventScroll: true });
+  });
+});
+document.addEventListener('pointerdown', () => { diffReturn = undefined; }, true);
+document.addEventListener('focusin', event => {
+  if (diffReturn && event.target.getAttribute?.(diffReturn.attribute) !== diffReturn.path) diffReturn = undefined;
+});
 
 function focusFile(path) {
   ui.focusedPath = path;
@@ -888,11 +921,32 @@ function clearDragFeedback() {
 
 // Keep the actual controls alive across snapshots: input focus, selection and scroll
 // are browser state, not something a fresh innerHTML string can reproduce reliably.
+function fileButton(attribute, path) {
+  return path ? app.querySelector(`[${attribute}="${CSS.escape(path)}"]`) : undefined;
+}
+
+function rememberHistoryFile(button) {
+  const hash = ui.selectedCommitHash;
+  if (!hash) return;
+  const path = button.dataset.commitFile;
+  if (ui.historyFile?.hash === hash && ui.historyFile.path === path) return;
+  const previous = app.querySelector('[data-commit-file][tabindex="0"]');
+  if (previous && previous !== button) {
+    previous.tabIndex = -1;
+    previous.removeAttribute('aria-current');
+  }
+  button.tabIndex = 0;
+  button.setAttribute('aria-current', 'true');
+  ui.historyFile = { hash, path };
+  persist();
+}
+
 function keyFor(node) {
   if (node.nodeType !== Node.ELEMENT_NODE) return null;
   if (node.id) return `id:${node.id}`;
   if (node.dataset.failureId) return `failure:${node.dataset.failureId}`;
   if (node.dataset.path) return `file:${node.dataset.path}`;
+  if (node.dataset.commitFile) return `history-file:${node.dataset.commitFile}`;
   if (node.dataset.listId && node.classList.contains('changelist')) return `list:${node.dataset.listId}`;
   if (node.dataset.checkout) return `branch:${node.dataset.checkout}`;
   if (node.dataset.hash) return `commit:${node.dataset.hash}`;
@@ -951,12 +1005,22 @@ function patchApp(html) {
   target.innerHTML = html;
   const graphList = app.querySelector('[data-graph-list]');
   const sameRepository = app.querySelector('[data-root]')?.dataset.root === ui.snapshot?.root;
-  const focusedCommit = sameRepository && document.activeElement?.closest('[data-commit]')?.dataset.commit;
-  const reading = sameRepository ? ['#kivo-commit-changes', '#kivo-recent-list'].map(selector => {
+  const detailChanged = !sameRepository || (app.querySelector('#kivo-log-details')?.dataset.detailCommit || '') !== (ui.selectedCommitHash || '');
+  const activeElement = document.activeElement;
+  const focusedCommit = sameRepository && activeElement?.closest('[data-commit]')?.dataset.commit;
+  const focusedChange = sameRepository && activeElement?.dataset.diff;
+  const focusedHistoryFile = !detailChanged && activeElement?.dataset.commitFile;
+  const regions = [
+    ['#kivo-commit-changes', '[data-path]'],
+    ['#kivo-recent-list', '[data-hash]'],
+    ...(!detailChanged ? [['#kivo-log-details', ''], ['#kivo-log-details .commit-files-panel', '[data-commit-file]']] : [])
+  ];
+  const reading = sameRepository ? regions.map(([selector, rows]) => {
     const list = app.querySelector(selector);
-    return { list, top: list?.scrollTop || 0, anchor: captureReadingAnchor(list, '[data-path], [data-hash]') };
+    return { list, top: list?.scrollTop || 0, anchor: rows && captureReadingAnchor(list, rows) };
   }) : [];
-  const pool = new Map([...app.querySelectorAll('[id], [data-path], [data-list-id], [data-checkout], [data-hash], [data-failure-id]')].map((node) => [keyFor(node), node]));
+  const poolSelector = '[id], [data-path], [data-list-id], [data-checkout], [data-hash], [data-failure-id]';
+  const pool = new Map([...app.querySelectorAll(detailChanged ? poolSelector : `${poolSelector}, [data-commit-file]`)].map(node => [keyFor(node), node]));
   const before = new Map();
   if (motionEnabled()) {
     const destinations = new Map([...target.querySelectorAll('.file-row')].filter((row) => !row.closest('.collapsed')).map((row) => [row.dataset.path, row.dataset.listId]));
@@ -968,6 +1032,14 @@ function patchApp(html) {
     }
   }
   patchNode(app, target, pool);
+  if (detailChanged) {
+    // Reused DOM keeps scroll on refresh, but a different commit is a new read.
+    const detail = app.querySelector('#kivo-log-details');
+    if (detail) {
+      detail.scrollTop = 0;
+      for (const pane of detail.querySelectorAll('.commit-metadata, .commit-files-panel')) pane.scrollTop = 0;
+    }
+  }
   revealSurfaces(previousSurfaces);
   if (focusedCommit && document.activeElement === document.body) {
     const row = app.querySelector(`[data-commit="${CSS.escape(focusedCommit)}"]`);
@@ -985,6 +1057,13 @@ function patchApp(html) {
     if (!list?.isConnected) continue;
     list.scrollTop = top;
     restoreReadingAnchor(list, anchor);
+  }
+  if (document.activeElement === document.body) {
+    // Moving a keyed row (for example when a changelist refresh reorders it)
+    // can still drop DOM focus. Restore it only for the same repository/commit.
+    const file = focusedChange ? fileButton('data-diff', focusedChange)
+      : fileButton('data-commit-file', focusedHistoryFile);
+    if (file?.getClientRects().length && !file.closest('[inert]')) file.focus({ preventScroll: true });
   }
   if (!sameRepository) {
     const changes = app.querySelector('#kivo-commit-changes');
@@ -1011,7 +1090,7 @@ function captureReadingAnchor(list, selector) {
   for (const row of list.querySelectorAll(selector)) {
     const bounds = row.getBoundingClientRect();
     if (bounds.bottom > viewport.top + 1 && bounds.top < viewport.bottom) {
-      return { key: row.dataset.path || row.dataset.hash, offset: bounds.top - viewport.top };
+      return { key: row.dataset.path || row.dataset.hash || row.dataset.commitFile, offset: bounds.top - viewport.top };
     }
   }
   return undefined;
@@ -1019,7 +1098,7 @@ function captureReadingAnchor(list, selector) {
 
 function restoreReadingAnchor(list, anchor) {
   if (!anchor) return;
-  const row = [...list.querySelectorAll('[data-path], [data-hash]')].find(row => (row.dataset.path || row.dataset.hash) === anchor.key);
+  const row = [...list.querySelectorAll('[data-path], [data-hash], [data-commit-file]')].find(row => (row.dataset.path || row.dataset.hash || row.dataset.commitFile) === anchor.key);
   if (row) list.scrollTop += row.getBoundingClientRect().top - list.getBoundingClientRect().top - anchor.offset;
 }
 
@@ -1056,6 +1135,7 @@ function renderOperationFailure() {
   const text = worktreeText;
   const labels = { openWorktree: text('Open worktree', '打开工作树'), reviewWorktree: text('Review delivery', '审阅交付'), stashes: text('View saved changes', '查看已保存改动'), changes: text('Open Changes', '查看改动'), details: text('View log', '查看日志'), copy: text('Copy details', '复制详情'), refresh: text('Refresh', '刷新'), retryFetch: text('Fetch remotes', '抓取远程更新'), setUpstream: text('Choose upstream', '选择上游'), viewBranch: text('View branch history', '查看分支历史') };
   const sync = failure.sync;
+  const remainder = failure.stashRemainder;
   const stage = !sync ? '' : sync.fetched ? text('Fetch completed', '抓取已完成') : sync.phase === 'fetch' ? text('Fetch did not complete', '抓取未完成') : sync.phase === 'preflight' ? text('Blocked before fetch', '抓取前已拦截') : text('Integration stopped', '整合已停止');
   return `<section class="operation-failure" role="region" aria-live="polite" aria-label="Last Git operation issue" data-failure-id="${failure.id}">
     <div class="operation-failure-heading"><strong>${icon('warning')}${escapeHtml(failure.title)}</strong><button class="icon-button" data-operation-recovery="dismiss" aria-label="Dismiss operation issue" title="Dismiss">${icon('close')}</button></div>
@@ -1066,6 +1146,7 @@ function renderOperationFailure() {
     ${failure.actualBranch ? `<p>Current checkout: ${escapeHtml(failure.actualBranch)}</p>` : ''}
     ${failure.stashHash ? `<p>Saved changes: <code>${escapeHtml(failure.stashHash.slice(0, 8))}</code> · The saved copy is kept.</p>` : ''}
     <div class="operation-recovery-actions">${failure.actions.filter(action => labels[action]).map(action => `<button data-operation-recovery="${action}" ${ui.busy ? 'disabled' : ''}>${labels[action]}</button>`).join('')}</div>
+    ${remainder?.count ? `<p class="operation-failure-remaining">${text('Still in the working tree', '仍在工作区')} (${remainder.count}): ${remainder.preview.map(change => `<code>${escapeHtml(`${change.indexStatus}${change.workingTreeStatus} ${change.path}`)}</code>`).join(' · ')}${remainder.count > remainder.preview.length ? ' …' : ''}</p>` : ''}
     <details><summary>Git details</summary><pre>${escapeHtml(failure.details)}</pre></details>
   </section>`;
 }
@@ -1173,6 +1254,7 @@ function requestWorkflow(kind, options = {}) {
   ui.branchContextMenu = undefined;
   ui.commitContextMenu = undefined;
   ui.commitReviewOpen = false;
+  ui.commitReview = undefined;
   render();
   post('workflowRequest', { kind, root: ui.workflow.root, requestId, branch: options.branch, remote: options.remote, hash: options.hash, hashes: options.hashes });
   if (!previous) requestAnimationFrame(() => app.querySelector('.workflow-dialog header button')?.focus());
@@ -1760,6 +1842,8 @@ function renderCommitReview(s) {
     ? hasUpstream ? `Push review opens separately for <strong>${escapeHtml(s.upstream)}</strong>. Nothing is sent until you confirm it.` : 'Push review lets you choose where to publish this branch. Nothing is sent until you confirm it.'
     : detached ? 'Push review is unavailable on a detached HEAD. Create a branch to push this work later.' : 'No remote is configured. You can commit locally and add a remote later.';
   const blocker = commitBlocker();
+  const reviewing = ui.commitReview;
+  const locked = blocker || !reviewing?.fingerprint;
   return `<div class="commit-review-overlay"><div class="commit-review-scrim" data-action="close-commit-review"></div>
     <section class="commit-review-dialog" role="dialog" aria-modal="true" aria-labelledby="commit-review-title" aria-describedby="commit-review-description">
       <header class="commit-review-header"><span class="commit-review-mark" aria-hidden="true">${icon('git-commit')}</span><div><small>Local commit</small><h2 id="commit-review-title">Review ${selectedChanges.length} selected ${selectedChanges.length === 1 ? 'file' : 'files'}</h2></div><button class="idea-toolbar-button" data-action="close-commit-review" aria-label="Close commit review" title="Close review">${icon('close')}</button></header>
@@ -1773,14 +1857,15 @@ function renderCommitReview(s) {
             const split = change.path.lastIndexOf('/');
             const leaf = change.path.slice(split + 1);
             const directory = split < 0 ? '' : change.path.slice(0, split);
-            return `<li class="commit-review-file">${renderFileTypeIcon(change)}<div class="commit-review-path" title="${escapeHtml(change.path)}"><strong>${escapeHtml(leaf)}</strong>${directory ? `<small>${escapeHtml(directory)}</small>` : ''}</div><span class="commit-review-state">${escapeHtml(fileStateSummary(change))}</span><button data-review-diff="${escapeHtml(change.path)}" data-original-path="${escapeHtml(change.originalPath || '')}" data-kind="${escapeHtml(change.kind)}" aria-label="Review diff for ${escapeHtml(change.path)}">${icon('diff')}<span>Diff</span></button></li>`;
+            return `<li class="commit-review-file">${renderFileTypeIcon(change)}<div class="commit-review-path" title="${escapeHtml(change.path)}"><strong>${escapeHtml(leaf)}</strong>${directory ? `<small>${escapeHtml(directory)}</small>` : ''}</div><span class="commit-review-state">${escapeHtml(fileStateSummary(change))}</span><button data-review-diff="${escapeHtml(change.path)}" data-original-path="${escapeHtml(change.originalPath || '')}" data-kind="${escapeHtml(change.kind)}" aria-label="Review diff for ${escapeHtml(change.path)}" ${locked ? 'disabled' : ''}>${icon('diff')}<span>Diff</span></button></li>`;
           }).join('')}</ul>
         </section>
         <div class="commit-review-message"><span class="commit-review-label">Commit message</span><strong>${escapeHtml(ui.commitMessage.trim())}</strong></div>
         <p class="commit-review-push">${icon('cloud')}<span>${destination}</span></p>
         ${blocker ? `<p class="commit-review-warning" role="status">${escapeHtml(blocker)}.</p>` : ''}
+        ${reviewing?.error ? `<p class="commit-review-warning" role="alert">${escapeHtml(reviewing.error)}</p>` : !reviewing?.fingerprint ? '<p role="status">Checking selected file contents…</p>' : ''}
       </div>
-      <footer><button class="commit-review-cancel" data-action="close-commit-review">Back</button><button class="primary-button" data-action="confirm-commit-review" ${blocker ? 'disabled' : ''}>Commit Locally</button>${canReviewPush ? `<button class="commit-review-secondary" data-action="confirm-commit-and-review-push" ${blocker ? 'disabled' : ''}>Commit &amp; Review Push…</button>` : ''}</footer>
+      <footer><button class="commit-review-cancel" data-action="close-commit-review">Back</button><button class="primary-button" data-action="confirm-commit-review" ${locked ? 'disabled' : ''}>Commit Locally</button>${canReviewPush ? `<button class="commit-review-secondary" data-action="confirm-commit-and-review-push" ${locked ? 'disabled' : ''}>Commit &amp; Review Push…</button>` : ''}</footer>
     </section>
   </div>`;
 }
@@ -1789,9 +1874,17 @@ function renderPushReview(s) {
   const review = ui.pushReview;
   const p = review.preview;
   const blocked = Boolean(p.behind || review.rejection);
+  const noOutgoing = !blocked && !p.ahead && !p.publish && !p.setUpstream;
   const connecting = p.setUpstream && !p.publish;
   const confirmLabel = p.publish ? 'Publish branch' : connecting ? p.ahead ? 'Push and set upstream' : 'Set upstream' : `Push ${p.ahead} ${p.ahead === 1 ? 'commit' : 'commits'}`;
-  const warning = review.rejection || (p.behind ? `${p.behind} incoming ${p.behind === 1 ? 'commit' : 'commits'}. Fetch and review the branch before pushing.` : '');
+  const incoming = `${p.behind} incoming ${p.behind === 1 ? 'commit' : 'commits'}`;
+  const warning = review.rejection || (p.behind
+    ? review.refreshed
+      ? p.ahead
+        ? `Branches diverged: ${p.ahead} outgoing and ${incoming}. Integrate the remote changes before pushing.`
+        : `The branch is behind by ${incoming}. Integrate the remote changes before pushing.`
+      : `${incoming}. Fetch and review the branch before pushing.`
+    : '');
   return `<div class="push-review-overlay"><div class="push-review-scrim" data-action="cancel-push-review"></div>
     <section class="push-review-dialog" role="dialog" aria-modal="true" aria-labelledby="push-review-title" aria-describedby="push-review-description">
       <header><div><small>${icon('repo')} ${escapeHtml(s.repositoryName)}</small><h2 id="push-review-title">${icon(p.publish ? 'cloud-upload' : 'arrow-up')} ${review.rejection ? 'Push rejected' : p.publish ? 'Publish branch' : connecting ? 'Connect branch' : 'Push commits'}</h2></div><button data-action="cancel-push-review" aria-label="Close push review" title="Close">${icon('close')}</button></header>
@@ -1799,6 +1892,7 @@ function renderPushReview(s) {
         <div class="push-review-route"><div><span class="push-route-label">Local</span>${icon('git-branch')}<strong>${escapeHtml(p.branch)}</strong></div><div class="push-route-target"><span class="push-route-label">Remote</span>${icon('cloud')}<strong>${escapeHtml(`${p.remote}/${p.targetBranch}`)}</strong></div></div>
         ${p.setUpstream ? `<p class="push-publish-note">${icon('git-branch')}<span>${p.publish ? 'Creates this remote branch' : 'Uses the existing remote branch'} and sets it as the local branch’s upstream.</span></p>` : ''}
         ${warning ? `<p class="push-review-warning" role="alert">${icon('warning')}<span>${escapeHtml(warning)}</span></p>` : ''}
+        ${noOutgoing ? '<p class="push-review-empty" role="status">No outgoing commits for this destination.</p>' : ''}
         <div class="push-review-summary"><span><b>${p.ahead}</b> ${p.ahead === 1 ? 'commit' : 'commits'} to push</span><span><b>${p.fileCount}</b> ${p.publish ? p.fileCount === 1 ? 'file on branch' : 'files on branch' : p.fileCount === 1 ? 'changed file' : 'changed files'}</span></div>
         ${!p.ahead && p.setUpstream ? `<p class="push-review-empty">${p.publish ? 'No new commits. The remote branch will still be created at' : 'No new commits. Tracking will be set at'} <code>${escapeHtml(p.head.slice(0, 7))}</code>.</p>` : ''}
         <div class="push-review-commits" aria-label="Outgoing commits">${p.commits.map((commit) => {
@@ -1806,7 +1900,7 @@ function renderPushReview(s) {
           return `<div class="push-review-entry" data-hash="${escapeHtml(commit.hash)}"><button class="push-review-commit" data-push-commit="${escapeHtml(commit.hash)}" aria-expanded="${expanded}" ${expanded ? `aria-controls="push-files-${review.id}-${escapeHtml(commit.hash)}"` : ''} title="${expanded ? 'Hide' : 'Show'} changed files · ${escapeHtml(commit.subject)}">${icon(expanded ? 'chevron-down' : 'chevron-right', 'push-commit-disclosure')}<span class="push-commit-dot" aria-hidden="true"></span><code title="${escapeHtml(commit.hash)}">${escapeHtml(commit.hash.slice(0, 7))}</code><span class="push-commit-subject">${escapeHtml(commit.subject)}</span></button>${expanded ? renderPushCommitPreview(commit) : ''}</div>`;
         }).join('')}${p.ahead > p.commits.length ? `<p class="push-review-more">+ ${p.ahead - p.commits.length} more commits</p>` : ''}</div>
       </div>
-      <footer><button class="push-review-cancel" data-action="cancel-push-review">Cancel</button><button class="primary-button" data-action="${blocked ? 'fetch-push-review' : 'confirm-push-review'}">${icon(blocked ? 'sync' : p.publish ? 'cloud-upload' : 'arrow-up')} ${blocked ? 'Fetch and Review' : confirmLabel}</button></footer>
+      <footer><button class="push-review-cancel" data-action="cancel-push-review">Cancel</button><button class="primary-button" data-action="${blocked ? 'fetch-push-review' : 'confirm-push-review'}" ${noOutgoing ? 'disabled' : ''}>${icon(blocked ? 'sync' : p.publish ? 'cloud-upload' : 'arrow-up')} ${blocked ? review.refreshed ? 'Refresh Review' : 'Fetch and Review' : confirmLabel}</button></footer>
     </section>
   </div>`;
 }
@@ -2111,17 +2205,20 @@ function compactPathDirectory(name, child) {
 const historyTreeIndent = (depth) => Math.min(depth, 3) * 7;
 const renderHistoryPathLabel = (path) => path.split('/').map(escapeHtml).join('/<wbr>');
 
-function renderCommitFileTree(node, depth = 0, parentPath = '') {
+function renderCommitFileTree(node, reading, depth = 0, parentPath = '') {
   const indent = historyTreeIndent(depth);
   const folders = [...node.directories.entries()].sort(([left], [right]) => left.localeCompare(right));
   return `${folders.map(([name, child]) => {
     const compact = compactPathDirectory(name, child);
     const label = compact.segments.join('/');
     const folderPath = parentPath ? `${parentPath}/${label}` : label;
-    return `<div class="commit-file-folder" style="--tree-indent:${indent}px" title="${escapeHtml(folderPath)}">${icon('folder')}<span class="commit-file-folder-name">${renderHistoryPathLabel(label)}</span></div>${renderCommitFileTree(compact.child, depth + 1, folderPath)}`;
+    return `<div class="commit-file-folder" style="--tree-indent:${indent}px" title="${escapeHtml(folderPath)}">${icon('folder')}<span class="commit-file-folder-name">${renderHistoryPathLabel(label)}</span></div>${renderCommitFileTree(compact.child, reading, depth + 1, folderPath)}`;
   }).join('')}${node.leaves.sort((left, right) => left.leaf.localeCompare(right.leaf)).map((file) => {
     const kind = file.status === 'D' ? 'deleted' : file.status === 'A' ? 'added' : 'modified';
-    return `<button class="commit-file tree-file" style="--tree-indent:${indent}px" data-commit-file="${escapeHtml(file.path)}" data-commit-kind="${escapeHtml(file.status)}" data-commit-original="${escapeHtml(file.originalPath || '')}" title="Open diff for ${escapeHtml(file.path)}">${renderFileTypeIcon(file, ui.commitDetails?.fileIcons)}<span class="commit-file-name">${escapeHtml(file.leaf)}</span><span class="status ${kind}">${escapeHtml(file.status)}</span></button>`;
+    const current = file.path === reading.path;
+    const tabStop = current || (!reading.path && !reading.firstSeen);
+    reading.firstSeen = true;
+    return `<button class="commit-file tree-file" style="--tree-indent:${indent}px" tabindex="${tabStop ? 0 : -1}" ${current ? 'aria-current="true"' : ''} data-commit-file="${escapeHtml(file.path)}" data-commit-kind="${escapeHtml(file.status)}" data-commit-original="${escapeHtml(file.originalPath || '')}" title="Open diff for ${escapeHtml(file.path)}">${renderFileTypeIcon(file, ui.commitDetails?.fileIcons)}<span class="commit-file-name">${escapeHtml(file.leaf)}</span><span class="status ${kind}">${escapeHtml(file.status)}</span></button>`;
   }).join('')}`;
 }
 
@@ -2143,11 +2240,13 @@ function renderCommitDetails(s) {
   const commit = graphCommits().find(item => item.hash === ui.selectedCommitHash)
     || s.commits.find(item => item.hash === ui.selectedCommitHash) || details;
   if (!commit) {
-    return `<aside class="commit-detail commit-detail-empty" id="kivo-log-details" aria-label="Commit details">${toolbar}<div class="inline-empty" role="${ui.commitDetailsError ? 'alert' : 'status'}">${ui.commitDetailsError ? `${escapeHtml(ui.commitDetailsError)} <button data-action="retry-commit">Retry</button>` : `${icon('loading', 'codicon-modifier-spin')} Loading commit details…`}</div></aside>`;
+    return `<aside class="commit-detail commit-detail-empty" id="kivo-log-details" data-detail-commit="${escapeHtml(ui.selectedCommitHash)}" aria-label="Commit details">${toolbar}<div class="inline-empty" role="${ui.commitDetailsError ? 'alert' : 'status'}">${ui.commitDetailsError ? `${escapeHtml(ui.commitDetailsError)} <button data-action="retry-commit">Retry</button>` : `${icon('loading', 'codicon-modifier-spin')} Loading commit details…`}</div></aside>`;
   }
   const metadataHeight = Math.round(Math.max(COMMIT_METADATA_MIN_HEIGHT, ui.commitMetadataHeight));
   const body = commitDetailBody(details?.body, commit.subject);
-  return `<aside class="commit-detail" id="kivo-log-details" aria-label="Commit details" style="--commit-metadata-height:${metadataHeight}px">
+  const readingPath = ui.historyFile?.hash === ui.selectedCommitHash ? ui.historyFile?.path : undefined;
+  const reading = { path: details?.files.some(file => file.path === readingPath) ? readingPath : undefined, firstSeen: false };
+  return `<aside class="commit-detail" id="kivo-log-details" data-detail-commit="${escapeHtml(ui.selectedCommitHash)}" aria-label="Commit details" style="--commit-metadata-height:${metadataHeight}px">
     ${toolbar}
     <div class="commit-metadata" tabindex="0" aria-label="Commit metadata">
       <h3 class="commit-detail-head"><strong title="${escapeHtml(commit.subject)}">${escapeHtml(commit.subject)}</strong></h3>
@@ -2161,7 +2260,7 @@ function renderCommitDetails(s) {
       <h3 class="details-section-heading"><span id="kivo-log-changed-files">Changed Files</span>${details ? `<span class="details-count">${details.files.length}</span>` : ''}</h3>
       ${ui.commitDetailsLoading && !details ? `<div class="detail-loading">${icon('loading', 'codicon-modifier-spin')} Loading changed files…</div>` : ''}
       ${ui.commitDetailsError && !details ? `<div class="detail-error" role="alert">${icon('error')}<span>${escapeHtml(ui.commitDetailsError)}</span><button class="text-button" data-action="retry-commit">Retry</button></div>` : ''}
-      ${details ? `<div class="commit-files file-tree">${details.files.length ? renderCommitFileTree(buildPathTree(details.files)) : '<span class="detail-muted">No file changes reported</span>'}</div>` : ''}
+      ${details ? `<div class="commit-files file-tree">${details.files.length ? renderCommitFileTree(buildPathTree(details.files), reading) : '<span class="detail-muted">No file changes reported</span>'}</div>` : ''}
     </section>
   </aside>`;
 }
@@ -3312,6 +3411,7 @@ function bind() {
     handleAction(action);
   });
   once('[data-review-diff]', 'click', (event) => {
+    if (!ui.commitReview?.fingerprint) return;
     const button = event.currentTarget;
     post('openDiff', { path: button.dataset.reviewDiff, originalPath: button.dataset.originalPath || undefined, kind: button.dataset.kind, preview: false });
   });
@@ -3387,12 +3487,26 @@ function bind() {
   once('[data-commit-file]', 'click', (event) => {
     const button = event.currentTarget;
     if (!ui.selectedCommitHash) return;
+    button.focus({ preventScroll: true });
+    rememberHistoryFile(button);
+    rememberDiffReturn('data-commit-file', button.dataset.commitFile, ui.selectedCommitHash);
     post('openCommitDiff', {
       hash: ui.selectedCommitHash,
       path: button.dataset.commitFile,
       originalPath: button.dataset.commitOriginal || undefined,
       kind: button.dataset.commitKind
     });
+  });
+  once('[data-commit-file]', 'focus', event => rememberHistoryFile(event.currentTarget));
+  once('[data-commit-file]', 'keydown', (event) => {
+    if (event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+    const files = [...app.querySelectorAll('[data-commit-file]')];
+    const current = files.indexOf(event.currentTarget);
+    const next = event.key === 'Home' ? 0 : event.key === 'End' ? files.length - 1
+      : current + (event.key === 'ArrowDown' ? 1 : -1);
+    event.preventDefault();
+    files[clamp(next, 0, files.length - 1)]?.focus();
   });
   once('.history-actions-overflow', 'keydown', (event) => {
     if (event.defaultPrevented || event.isComposing) return;
@@ -3892,6 +4006,7 @@ function handleAction(action) {
   }
   if (action === 'close-commit-review') {
     ui.commitReviewOpen = false;
+    ui.commitReview = undefined;
     render();
     requestAnimationFrame(() => {
       if (!ui.commitReviewOpen) (app.querySelector('[data-action="commit"]:not(:disabled)') || app.querySelector('[data-action="edit-commit-message"]'))?.focus();
@@ -4097,27 +4212,55 @@ function canReviewCommitPush(snapshot) {
   return Boolean(snapshot && snapshot.branch !== '(detached)' && snapshot.remotes?.length !== 0);
 }
 
+function commitReviewScope(snapshot, paths) {
+  const changed = new Map(snapshot.changes.map(change => [change.path, change]));
+  return JSON.stringify([snapshot.root, snapshot.branch, snapshot.headOid, [...paths].sort().map(path => {
+    const change = changed.get(path);
+    return change ? [path, change.originalPath, change.indexStatus, change.workingTreeStatus] : [path];
+  })]);
+}
+
 function commit() {
   const blocker = commitBlocker();
   if (blocker) {
     toast(blocker, 'error');
     return;
   }
+  const paths = changeSelection().selectedChanges.map(change => change.path);
+  const { root, branch, headOid } = ui.snapshot;
+  const requestId = (ui.commitReviewSequence || 0) + 1;
+  ui.commitReviewSequence = requestId;
+  ui.commitReview = { root, requestId, paths, scope: commitReviewScope(ui.snapshot, paths) };
   ui.commitReviewOpen = true;
   render();
+  post('captureCommitReview', { root, branch, ...(headOid ? { head: headOid } : {}), requestId, paths });
   requestAnimationFrame(() => app.querySelector('.commit-review-dialog header button')?.focus());
 }
 
+function receiveCommitReview(message) {
+  if (!ui.commitReviewOpen || message.root !== ui.commitReview?.root || message.requestId !== ui.commitReview.requestId || ui.commitReview.fingerprint || ui.commitReview.error) return;
+  if (typeof message.review === 'string' && /^[0-9a-f]{64}$/.test(message.review)) ui.commitReview.fingerprint = message.review;
+  else ui.commitReview.error = message.error || 'Could not check selected files. Go back and reopen the review.';
+  render();
+}
+
 function submitReviewedCommit(andPush = false) {
-  if (!ui.commitReviewOpen) return;
+  const review = ui.commitReview;
+  if (!ui.commitReviewOpen || !review?.fingerprint) return;
   const blocker = commitBlocker();
   if (blocker) { toast(blocker, 'error'); return; }
   if (andPush && !canReviewCommitPush(ui.snapshot)) return;
   const paths = changeSelection().selectedChanges.map((change) => change.path);
+  if (commitReviewScope(ui.snapshot, paths) !== review.scope) {
+    handleAction('close-commit-review');
+    toast('Selected files changed. Reopen the review before committing.', 'error');
+    return;
+  }
   const { root, branch, headOid } = ui.snapshot;
   ui.commitReviewOpen = false;
+  ui.commitReview = undefined;
   render();
-  post(andPush ? 'commitAndPush' : 'commit', { root, branch, ...(headOid ? { head: headOid } : {}), message: ui.commitMessage, paths });
+  post(andPush ? 'commitAndPush' : 'commit', { root, branch, ...(headOid ? { head: headOid } : {}), message: ui.commitMessage, paths, review: review.fingerprint });
 }
 
 function toast(message, phase = 'success') {
@@ -4290,6 +4433,7 @@ window.addEventListener('message', (event) => {
     if (ui.pushReview?.id !== message.id) clearPushCommitPreview(true);
     ui.pushReview = message;
     ui.commitReviewOpen = false;
+    ui.commitReview = undefined;
     ui.branchOpen = false;
     ui.branchContextMenu = undefined;
     ui.commitContextMenu = undefined;
@@ -4425,6 +4569,7 @@ window.addEventListener('message', (event) => {
     const style = document.querySelector('#kivo-file-icon-fonts');
     if (style) style.textContent = typeof message.css === 'string' ? message.css : '';
   }
+  if (message.type === 'commitReviewCaptured') receiveCommitReview(message);
   if (message.type === 'snapshot') {
     ui.repositoryLoading = false;
     ui.repositoryUnavailable = false;
@@ -4432,9 +4577,9 @@ window.addEventListener('message', (event) => {
     ui.emptyWorkspaceName = undefined;
     const fingerprint = JSON.stringify(message.payload);
     if (fingerprint === lastSnapshot && !ui.historyRefLoading && !ui.graphLoadingMore) return;
-    if (ui.commitReviewOpen && lastSnapshot && fingerprint !== lastSnapshot) {
-      ui.commitReviewOpen = false;
-      toast('Repository changed during review. Check the selected files again.', 'error');
+    if (ui.commitReviewOpen && ui.commitReview && commitReviewScope(message.payload, ui.commitReview.paths) !== ui.commitReview.scope) {
+      handleAction('close-commit-review');
+      toast('Selected files or current checkout changed. Reopen the review before committing.', 'error');
     }
     const readingList = app.querySelector('[data-graph-list]');
     const readingScrollTop = !ui.historyRefLoading ? readingList?.scrollTop : undefined;
@@ -4447,6 +4592,8 @@ window.addEventListener('message', (event) => {
     if (ui.workflow && (ui.workflow.root !== nextRoot || ui.workflow.kind === 'compare' && ui.workflow.payload && ui.workflow.payload.currentOid !== message.payload.headOid)) closeWorkflow();
     if (previousRoot && previousRoot !== nextRoot) saveRepositoryState(previousRoot);
     if (previousRoot !== nextRoot) {
+      clearTimeout(previewTimer);
+      diffReturn = undefined;
       const nextState = repositoryStates[nextRoot] || (!previousRoot ? legacyRepositoryState : undefined) || {};
       restoreRepositoryState(nextRoot, nextState);
     }
@@ -4471,7 +4618,11 @@ window.addEventListener('message', (event) => {
       const p = ui.pushReview.preview;
       const branch = message.payload.branches.find((candidate) => candidate.name === p.branch && !candidate.remote);
       const upstream = message.payload.branches.find((candidate) => candidate.name === p.upstream);
-      if (!branch || branch.oid && branch.oid !== p.head || upstream?.oid && upstream.oid !== p.upstreamOid || branch.upstream && branch.upstream !== p.upstream) {
+      // A refreshed review reads the push destination, which may differ from
+      // the cached fetch ref. The host revalidates that destination on confirm.
+      if (!branch || branch.oid && branch.oid !== p.head ||
+          !ui.pushReview.refreshed && upstream?.oid && upstream.oid !== p.upstreamOid ||
+          branch.upstream && branch.upstream !== p.upstream) {
         respondPushReview('cancel');
         toast('Branch changed. Reopen Push to review the latest commits.', 'error');
       }

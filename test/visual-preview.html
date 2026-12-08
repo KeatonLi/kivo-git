@@ -183,6 +183,10 @@
               emit({ type: 'snapshot', payload: fixture });
             }
           }
+          if (message.type === 'captureCommitReview') {
+            if (window.__holdCommitReview) return;
+            setTimeout(() => emit({ type: 'commitReviewCaptured', requestId: message.requestId, root: message.root, review: 'a'.repeat(64) }), 15);
+          }
           if (message.type === 'searchHistory') {
             const { query = '', author = '', path = '', age = 'all' } = message.filters || {};
             const needle = query.trim().toLowerCase();

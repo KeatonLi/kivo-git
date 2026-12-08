@@ -10,6 +10,7 @@ import { verifyHistoryPresentation } from './history-presentation-regressions.mj
 import { verifyWorktreeReview } from './worktree-review-regressions.mjs';
 import { verifyCheckoutRecovery } from './checkout-recovery-regressions.mjs';
 import { verifyInteractionMotion } from './motion-regressions.mjs';
+import { verifyDiffReadingPosition } from './diff-reading-regressions.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const require = createRequire(import.meta.url);
@@ -146,6 +147,7 @@ try {
   const pageErrors = [];
   page.on('pageerror', (error) => pageErrors.push(error.message));
 
+  await verifyDiffReadingPosition(page, query => openSurface(page, query));
   await verifyExperienceRegressions(page, query => openSurface(page, query));
   await verifyHistorySelection(page, query => openSurface(page, query));
   await verifyCheckoutRecovery(page, query => openSurface(page, query));
@@ -670,6 +672,21 @@ try {
   assert.match(await page.locator('.push-review-warning').textContent(), /2 incoming commits/);
   await page.locator('[data-action="fetch-push-review"]').click();
   assert.ok(await page.evaluate(() => window.__vscodeMessages.some((message) => message.type === 'respondPushReview' && message.choice === 'fetch')));
+  await page.evaluate(() => {
+    const branch = fixture.branches.find(candidate => candidate.current);
+    const preview = { branch: branch.name, remote: 'alternate', targetBranch: 'release/branch',
+      upstream: 'alternate/release/branch', head: branch.oid, upstreamOid: 'd'.repeat(40), ahead: 1, behind: 2,
+      fileCount: 1, commits: [fixture.commits[0]] };
+    emit({ type: 'pushReview', id: 901, root: fixture.root, refreshed: true, afterCommit: true, preview });
+    emit({ type: 'snapshot', payload: { ...fixture, branches: fixture.branches.map(candidate => candidate.current
+      ? { ...candidate, upstream: preview.upstream } : candidate).concat({ name: preview.upstream, remote: true, oid: 'e'.repeat(40) }) } });
+  });
+  assert.match(await page.locator('.push-review-warning').textContent(), /Branches diverged: 1 outgoing and 2 incoming/);
+  assert.match(await page.locator('.push-route-target').textContent(), /alternate\/release\/branch/);
+  assert.match(await page.locator('#push-review-description').textContent(), /Commit saved locally/);
+  assert.equal(await page.locator('[data-action="confirm-push-review"]').count(), 0);
+  assert.match(await page.locator('[data-action="fetch-push-review"]').textContent(), /Refresh Review/);
+  assert.equal(await page.evaluate(() => window.__vscodeMessages.some(message => message.type === 'respondPushReview' && message.choice === 'push')), false);
 
   for (const viewport of [{ width: 240, height: 300 }, { width: 360, height: 820 }, { width: 1200, height: 420 }]) {
     await page.setViewportSize(viewport);
@@ -758,8 +775,23 @@ try {
   await page.locator('#commit-message').fill('test: verify browser commit flow');
   const commitButton = page.locator('[data-action="commit"]');
   assert.equal(await commitButton.isEnabled(), true, 'Selecting a file and entering a message should enable Commit.');
+  await page.evaluate(() => { window.__holdCommitReview = true; });
   await commitButton.click();
   assert.equal(await page.getByRole('dialog', { name: /Review 1 selected file/ }).count(), 1, 'Commit should review the exact selection first.');
+  const confirmReview = page.locator('[data-action="confirm-commit-review"]');
+  assert.equal(await confirmReview.isEnabled(), false, 'Do not allow commit before the host pins reviewed contents.');
+  await page.evaluate(() => {
+    const { requestId, root } = window.__vscodeMessages.findLast(m => m.type === 'captureCommitReview');
+    emit({ type: 'snapshot', payload: { ...fixture, ahead: fixture.ahead + 1 } });
+    emit({ type: 'commitReviewCaptured', root, requestId: requestId - 1, review: 'a'.repeat(64) });
+  });
+  assert.equal(await confirmReview.isEnabled(), false, 'A stale reply must not enable confirmation.');
+  await page.evaluate(() => {
+    const { requestId, root } = window.__vscodeMessages.findLast(m => m.type === 'captureCommitReview');
+    emit({ type: 'commitReviewCaptured', root, requestId, review: 'b'.repeat(64) });
+    window.__holdCommitReview = false;
+  });
+  assert.equal(await confirmReview.isEnabled(), true, 'An unrelated snapshot update must not close the review.');
   assert.equal(await page.locator('.commit-review-file').count(), 1);
   assert.equal(await page.evaluate(() => window.__vscodeMessages.some((message) => message.type === 'commit')), false, 'Opening review must not commit yet.');
   await page.locator('[data-review-diff]').click();
@@ -772,6 +804,11 @@ try {
   assert.equal(commitMessage?.message, 'test: verify browser commit flow');
   assert.equal(commitMessage?.paths?.length, 1, 'Commit should include only the selected file.');
   assert.equal(commitMessage?.root, await page.evaluate(() => fixture.root));
+  assert.match(commitMessage?.review, /^[a-f0-9]{64}$/, 'Confirmation must include a fingerprint from the host.');
+  await page.evaluate(() => emit({ type: 'operation', root: fixture.root, kind: 'commit', phase: 'error', message: 'Selected files changed after review.' }));
+  assert.equal(await page.locator('#commit-message').inputValue(), 'test: verify browser commit flow');
+  assert.equal(await page.locator('[data-select]:checked').count(), 1, 'Rejected confirmation must keep the selected files.');
+
 
   await openSurface(page, 'surface=changes&state=no-upstream');
   await page.locator('[data-select]').first().check({ force: true });

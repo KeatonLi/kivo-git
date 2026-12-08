@@ -5,6 +5,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { afterEach, describe, expect, it } from 'vitest';
 import { GitClient } from '../src/git/GitClient';
+import { GitWorkflows } from '../src/git/GitWorkflows';
 
 const execute = promisify(execFile), roots: string[] = [];
 async function git(root: string, ...args: string[]) { return (await execute('git', args, { cwd: root, encoding: 'utf8', env: { ...process.env, GIT_EDITOR: 'true' } })).stdout.trim(); }
@@ -22,6 +23,38 @@ async function commit(root: string, text: string) { await fs.writeFile(path.join
 afterEach(async () => { await Promise.all(roots.splice(0).map(root => fs.rm(root, { force: true, recursive: true, maxRetries: 5, retryDelay: 100 }))); });
 
 describe('Git workflows in real repositories', { timeout: 15_000 }, () => {
+  it('links the stash created by this operation even if another Git process stashes before verification', async () => {
+    const root = await repository();
+    await fs.writeFile(path.join(root, 'alpha.txt'), 'save this in Kivo\n');
+    let savedByKivo = '', competing = '';
+    const workflows = new GitWorkflows(root, async args => {
+      const result = await git(root, ...args);
+      if (args[0] === 'stash' && args[1] === 'push') {
+        savedByKivo = await git(root, 'rev-parse', 'refs/stash');
+        await fs.writeFile(path.join(root, 'beta.txt'), 'separate process\n');
+        await git(root, 'stash', 'push', '-m', 'external stash');
+        competing = await git(root, 'rev-parse', 'refs/stash');
+        await fs.writeFile(path.join(root, 'generated.txt'), 'a third process writes after both stashes\n');
+      }
+      return result;
+    });
+    const failure = await workflows.saveStash('Kivo test stash').catch(error => error);
+    expect(savedByKivo).toMatch(/^[0-9a-f]{40,64}$/);
+    expect(competing).not.toBe(savedByKivo);
+    expect(failure).toMatchObject({
+      code: 'stash-incomplete',
+      remainingChanges: [{ path: 'generated.txt', indexStatus: '?', workingTreeStatus: '?' }],
+      stashHash: savedByKivo
+    });
+    const entries = await workflows.stashes();
+    expect(entries).toEqual([
+      expect.objectContaining({ hash: competing, subject: 'On main: external stash' }),
+      expect.objectContaining({ hash: savedByKivo, subject: 'On main: Kivo test stash' })
+    ]);
+    expect((await workflows.stashDetails(savedByKivo)).files.map(file => file.path)).toEqual(['alpha.txt']);
+    expect((await workflows.stashDetails(competing)).files.map(file => file.path)).toEqual(['beta.txt']);
+  });
+
   it('compares exact branch tips, unique commits and renamed/deleted/added files without changing checkout', async () => {
     const root = await repository();
     await git(root, 'switch', '-c', 'feature'); await commit(root, 'feature edit');

@@ -86,6 +86,100 @@ afterEach(async () => {
 
 // These scenarios launch many real Git processes; Windows startup cost can exceed 5s.
 describe('GitClient integration', { timeout: 15_000 }, () => {
+  it('blocks edits to a reviewed selection at the same HEAD without changing the real index', async () => {
+    const root = await createRepository(), client = new GitClient(root);
+    const expected = { branch: 'main', head: await git(root, ['rev-parse', 'HEAD']) };
+    await fs.writeFile(path.join(root, 'alpha.txt'), 'first edit\n');
+    await git(root, ['add', '--', 'alpha.txt']);
+    await fs.writeFile(path.join(root, 'alpha.txt'), 'reviewed working file\n');
+    await fs.writeFile(path.join(root, 'literal [file].txt'), 'untracked review\n');
+    const files = ['alpha.txt', 'literal [file].txt'];
+    const review = await client.captureCommitReview(files, expected);
+    expect(await git(root, ['diff', '--cached', '--name-only'])).toBe('alpha.txt');
+    await fs.writeFile(path.join(root, 'literal [file].txt'), 'unreviewed rewrite\n');
+    await expect(client.commit('not this change', files, { ...expected, review })).rejects.toThrow('Selected files changed after review');
+    expect(await git(root, ['rev-parse', 'HEAD'])).toBe(expected.head);
+    expect(await git(root, ['diff', '--cached', '--name-only'])).toBe('alpha.txt');
+    expect(await git(root, ['show', ':alpha.txt'])).toBe('first edit');
+  });
+
+  it('keeps review valid across unrelated index updates and handles renames and deletions', async () => {
+    const root = await createRepository(), client = new GitClient(root);
+    await fs.writeFile(path.join(root, 'unrelated.txt'), 'original\n');
+    await git(root, ['add', '--', 'unrelated.txt']);
+    await git(root, ['commit', '-m', 'add unrelated']);
+    const expected = { branch: 'main', head: await git(root, ['rev-parse', 'HEAD']) };
+    await git(root, ['mv', 'alpha.txt', 'renamed.txt']);
+    await fs.unlink(path.join(root, 'beta.txt'));
+    const selected = ['renamed.txt', 'beta.txt'];
+    const review = await client.captureCommitReview(selected, expected);
+    await fs.writeFile(path.join(root, 'unrelated.txt'), 'leave staged\n');
+    await git(root, ['add', '--', 'unrelated.txt']);
+    await expect(client.commit('rename and delete selected files', selected, { ...expected, review })).resolves.toMatch(/^[a-f0-9]+$/);
+    expect(await git(root, ['show', 'HEAD:renamed.txt'])).toBe('alpha');
+    expect(await git(root, ['ls-tree', 'HEAD', '--', 'alpha.txt', 'beta.txt'])).toBe('');
+    expect(await git(root, ['diff', '--cached', '--name-only'])).toBe('unrelated.txt');
+  });
+
+  it('captures through a split index without changing it or writing preview blobs to the real store', async () => {
+    const root = await createRepository(), client = new GitClient(root);
+    const expected = { branch: 'main', head: await git(root, ['rev-parse', 'HEAD']) };
+    await git(root, ['config', 'core.splitIndex', 'true']);
+    await git(root, ['update-index', '--split-index']);
+    const index = path.join(root, '.git', 'index');
+    const realIndex = await fs.readFile(index);
+    await fs.writeFile(path.join(root, 'alpha.txt'), 'not written to object store\n');
+    const blob = await git(root, ['hash-object', 'alpha.txt']);
+    const review = await client.captureCommitReview(['alpha.txt'], expected);
+    expect(await fs.readFile(index)).toEqual(realIndex);
+    await expect(git(root, ['cat-file', '-e', blob])).rejects.toThrow();
+    await expect(client.commit('commit through split index', ['alpha.txt'], { ...expected, review })).resolves.toMatch(/^[a-f0-9]+$/);
+    expect(await git(root, ['show', 'HEAD:alpha.txt'])).toBe('not written to object store');
+  });
+
+  it('rechecks the checkout after the working-tree fingerprint and before the real index changes', async () => {
+    const root = await createRepository(), client = new GitClient(root);
+    await git(root, ['branch', 'elsewhere']);
+    const expected = { branch: 'main', head: await git(root, ['rev-parse', 'HEAD']) };
+    await fs.writeFile(path.join(root, 'alpha.txt'), 'reviewed content\n');
+    const review = await client.captureCommitReview(['alpha.txt'], expected);
+    const transport = client as unknown as { run(args: string[], maxBuffer?: number, options?: unknown): Promise<string> };
+    const run = transport.run.bind(transport);
+    vi.spyOn(transport, 'run').mockImplementation(async (args, maxBuffer, options) => {
+      const result = await run(args, maxBuffer, options);
+      if (args.includes('ls-files') && args.includes('--stage')) await git(root, ['switch', 'elsewhere']);
+      return result;
+    });
+    await expect(client.commit('do not commit here', ['alpha.txt'], { ...expected, review })).rejects.toThrow('The current branch or HEAD changed');
+    expect(await git(root, ['rev-parse', 'HEAD'])).toBe(expected.head);
+    expect(await git(root, ['branch', '--show-current'])).toBe('elsewhere');
+    expect(await git(root, ['diff', '--cached', '--name-only'])).toBe('');
+  });
+
+  it('captures the first commit without requiring an existing index', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'kivo-unborn-review-'));
+    temporaryRepositories.push(root);
+    await git(root, ['init', '-b', 'main']);
+    await git(root, ['config', 'user.name', 'Review Test']);
+    await git(root, ['config', 'user.email', 'review@example.test']);
+    await fs.writeFile(path.join(root, 'new.txt'), 'initial content\n');
+    const client = new GitClient(root);
+    const review = await client.captureCommitReview(['new.txt'], { branch: 'main' });
+    await expect(fs.stat(path.join(root, '.git', 'index'))).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(client.commit('initial commit', ['new.txt'], { branch: 'main', review })).resolves.toMatch(/^[a-f0-9]+$/);
+    expect(await git(root, ['show', 'HEAD:new.txt'])).toBe('initial content');
+  });
+
+  it('includes selected tracked bytes in the review even when the Git status letters do not change', async () => {
+    const root = await createRepository(), client = new GitClient(root);
+    const expected = { branch: 'main', head: await git(root, ['rev-parse', 'HEAD']) };
+    await fs.writeFile(path.join(root, 'alpha.txt'), 'old view\n');
+    const review = await client.captureCommitReview(['alpha.txt'], expected);
+    await fs.writeFile(path.join(root, 'alpha.txt'), 'new view\n');
+    await expect(client.commit('must re-review', ['alpha.txt'], { ...expected, review })).rejects.toThrow('Selected files changed after review');
+    expect(await git(root, ['show', 'HEAD:alpha.txt'])).toBe('alpha');
+  });
+
   it('uses each workspace path as snapshot identity for a repository and its linked worktree', async () => {
     const root = await createRepository();
     const linkedRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'ideagit-linked-'));
@@ -1144,6 +1238,78 @@ describe('GitClient integration', { timeout: 15_000 }, () => {
     await expect(client.pushBranch('feature/existing', preview)).rejects.toThrow('behind its upstream');
     expect(await git(remote, ['rev-parse', 'feature/existing'])).toBe(remoteHead);
     await expect(git(root, ['config', '--get', 'branch.feature/existing.remote'])).rejects.toThrow();
+  });
+
+  it('refreshes an off-HEAD review from its exact push URL and ref without fetching other remotes or moving refs', async () => {
+    const root = await createRepository();
+    const fetchRemote = await addBareRemote(root, 'company');
+    const pushRemote = await addBareRemote(root, 'delivery');
+    await git(root, ['remote', 'set-url', '--push', 'company', pushRemote]);
+    await git(root, ['branch', 'release-local']);
+    const initial = await git(root, ['rev-parse', 'HEAD']);
+    await git(root, ['push', 'company', 'release-local:refs/heads/releases/target']);
+    await git(root, ['config', 'branch.release-local.remote', 'company']);
+    await git(root, ['config', 'branch.release-local.merge', 'refs/heads/releases/target']);
+    await git(root, ['update-ref', 'refs/remotes/company/releases/target', initial]);
+    await git(root, ['switch', 'release-local']);
+    await fs.appendFile(path.join(root, 'alpha.txt'), 'local release\n');
+    await git(root, ['commit', '-am', 'local release']);
+    const outgoing = await git(root, ['rev-parse', 'HEAD']);
+    await git(root, ['switch', 'main']);
+    const client = new GitClient(root);
+    const before = await client.pushBranchPreview('release-local');
+    expect(before).toMatchObject({ remote: 'company', targetBranch: 'releases/target', head: outgoing, ahead: 1, behind: 0 });
+    const peer = await createRepository();
+    await git(peer, ['remote', 'add', 'delivery', pushRemote]);
+    await git(peer, ['fetch', 'delivery']);
+    await git(peer, ['switch', '-c', 'remote-release', 'delivery/releases/target']);
+    await fs.appendFile(path.join(peer, 'beta.txt'), 'server release\n');
+    await git(peer, ['commit', '-am', 'server release']);
+    await git(peer, ['push', 'delivery', 'remote-release:refs/heads/releases/target']);
+    const incoming = await git(peer, ['rev-parse', 'HEAD']);
+    const refsBefore = await git(root, ['for-each-ref', '--format=%(refname) %(objectname)', 'refs/heads', 'refs/remotes']);
+    const runner = client as unknown as { run(args: string[], maxBuffer?: number, options?: unknown): Promise<string> };
+    const transport = vi.spyOn(runner, 'run');
+    const refreshed = await client.refreshPushReview(before);
+    expect(refreshed).toMatchObject({ branch: 'release-local', remote: 'company', targetBranch: 'releases/target',
+      destinationId: before.destinationId, head: outgoing, upstreamOid: incoming, ahead: 1, behind: 1 });
+    expect(refreshed.commits).toEqual([{ hash: outgoing, subject: 'local release' }]);
+    expect(transport.mock.calls.filter(([args]) => ['fetch', 'ls-remote'].includes(args[0] ?? '')).map(([args]) => args.slice(-2)))
+      .toEqual([[pushRemote, 'refs/heads/releases/target'], [pushRemote, 'refs/heads/releases/target'], [pushRemote, 'refs/heads/releases/target']]);
+    expect(transport.mock.calls.some(([args]) => ['push', 'merge', 'rebase', 'switch'].includes(args[0] ?? ''))).toBe(false);
+    expect(await git(root, ['for-each-ref', '--format=%(refname) %(objectname)', 'refs/heads', 'refs/remotes'])).toBe(refsBefore);
+    expect(await git(root, ['branch', '--show-current'])).toBe('main');
+    expect(await git(pushRemote, ['rev-parse', 'refs/heads/releases/target'])).toBe(incoming);
+    await expect(git(fetchRemote, ['rev-parse', '--verify', 'refs/heads/releases/target'])).rejects.toThrow();
+    await expect(client.pushRefreshedReview(refreshed)).rejects.toThrow('behind its upstream');
+    expect(transport.mock.calls.some(([args]) => args[0] === 'push')).toBe(false);
+
+    await git(pushRemote, ['update-ref', '-d', 'refs/heads/releases/target']);
+    await expect(client.refreshPushReview(refreshed)).rejects.toThrow('no longer exists');
+    await git(root, ['remote', 'set-url', '--push', 'company', fetchRemote]);
+    transport.mockClear();
+    await expect(client.refreshPushReview(refreshed)).rejects.toThrow('reviewed remote destination changed');
+    expect(transport.mock.calls.some(([args]) => ['fetch', 'ls-remote'].includes(args[0] ?? ''))).toBe(false);
+  });
+
+  it('rejects an explicit confirmation if the destination tip moves again after a refreshed review', async () => {
+    const root = await createRepository();
+    const remote = await addBareRemote(root);
+    await git(root, ['push', '-u', 'origin', 'main']);
+    await fs.appendFile(path.join(root, 'alpha.txt'), 'local only\n');
+    await git(root, ['commit', '-am', 'local work']);
+    const client = new GitClient(root);
+    const refreshed = await client.refreshPushReview(await client.pushPreview());
+    const peer = await createRepository();
+    await git(peer, ['remote', 'add', 'origin', remote]);
+    await git(peer, ['fetch', 'origin']);
+    await git(peer, ['switch', '-C', 'main', 'origin/main']);
+    await fs.appendFile(path.join(peer, 'beta.txt'), 'remote only\n');
+    await git(peer, ['commit', '-am', 'remote work']);
+    await git(peer, ['push', 'origin', 'main']);
+    const remoteHead = await git(remote, ['rev-parse', 'main']);
+    await expect(client.pushRefreshedReview(refreshed)).rejects.toThrow('changed during push review');
+    expect(await git(remote, ['rev-parse', 'main'])).toBe(remoteHead);
   });
 
   it('reports and republishes a deleted upstream using its configured branch name', async () => {

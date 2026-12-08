@@ -50,6 +50,7 @@ const messagesBySurface: Record<KivoSurface, ReadonlySet<string>> = {
     'showFileHistory',
     'showBranchHistory',
     'revealInExplorer',
+    'captureCommitReview',
     'commit',
     'commitAndPush',
     'reuseCommitMessage',

@@ -197,6 +197,34 @@ export async function verifyCheckoutRecovery(page, openSurface) {
   assert.equal(await page.locator('#worktree-review-delivery-tab').getAttribute('aria-pressed'), 'true');
   assert.equal(await page.evaluate(() => window.__vscodeMessages.some(message => message.type === 'checkout' || message.type === 'worktreeReviewDelivery')), false,
     'Review opens the exact worktree without checkout or guessing a comparison target.');
+
+  for (const surface of ['history', 'changes']) {
+    await page.setViewportSize({ width: 340, height: 520 });
+    await openSurface(`surface=${surface}`);
+    const hash = 'bd'.repeat(20);
+    await emitFailure({ id: 55, kind: 'checkout', title: 'Changes remain in the working tree.',
+      actualBranch: 'main', targetBranch: 'topic', stashHash: hash,
+      explanation: 'Branch switch stopped before checkout. Open Changes to inspect what remains before retrying.',
+      stashRemainder: { count: 4, preview: [
+        { path: 'module', indexStatus: '.', workingTreeStatus: 'M' },
+        { path: 'generated.txt', indexStatus: '?', workingTreeStatus: '?' },
+        { path: '<img src=x>', indexStatus: '?', workingTreeStatus: '?' }
+      ] }, details: 'Remaining paths: 4', actions: ['changes', 'stashes', 'details', 'copy', 'refresh'] });
+    await card.waitFor();
+    assert.match(await card.textContent(), /Current checkout: main/);
+    assert.match(await card.textContent(), /Saved changes: bdbdbdbd/);
+    assert.match(await card.locator('.operation-failure-remaining').textContent(), /Still in the working tree \(4\): \.M module · \?\? generated\.txt · \?\? <img src=x> …/);
+    assert.equal(await card.locator('img').count(), 0, 'Status paths must be rendered as text.');
+    await card.getByRole('button', { name: 'Open Changes', exact: true }).click();
+    await card.getByRole('button', { name: 'View saved changes', exact: true }).click();
+    assert.deepEqual(await page.evaluate(() => window.__vscodeMessages.filter(message => message.type === 'operationRecovery')
+      .map(({ action, id, root }) => ({ action, id, sameRoot: root === fixture.root }))),
+    ['changes', 'stashes'].map(action => ({ action, id: 55, sameRoot: true })));
+    await page.evaluate(hash => emit({ type: 'openSavedStash', root: fixture.root, hash }), hash);
+    await page.waitForFunction(hash => window.__vscodeMessages.some(message => message.type === 'workflowRequest' &&
+      message.kind === 'stashDetails' && message.hash === hash), hash);
+    assert.equal(await page.evaluate(() => window.__vscodeMessages.some(message => ['checkout', 'applyStash', 'dropStash'].includes(message.type))), false);
+  }
   await page.setViewportSize(viewport);
   console.log('Checkout and sync recovery passed: staged diagnostics, scoped actions, exact worktree review, and keyboard/narrow layout.');
 }
