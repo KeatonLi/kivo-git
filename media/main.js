@@ -3055,16 +3055,17 @@ function resetLogDetailSize(event) {
 function commitMetadataBounds(splitter) {
   const details = splitter.closest('.commit-detail');
   const toolbarHeight = details?.querySelector('.commit-detail-toolbar')?.getBoundingClientRect().height || 38;
+  const files = details?.querySelector('.commit-files-panel');
+  const filesMinimum = files ? Number.parseFloat(getComputedStyle(files).minHeight) || 0 : 0;
   const available = details?.clientHeight || 0;
   const maximum = available
-    ? Math.max(COMMIT_METADATA_MIN_HEIGHT, available - toolbarHeight - 102)
+    ? Math.max(COMMIT_METADATA_MIN_HEIGHT, Math.floor(available - toolbarHeight - splitter.offsetHeight - filesMinimum))
     : COMMIT_METADATA_DEFAULT_HEIGHT * 2;
   return { minimum: COMMIT_METADATA_MIN_HEIGHT, maximum };
 }
 
-function applyCommitMetadataHeight(splitter, height) {
+function applyCommitMetadataHeight(splitter, height, { minimum, maximum } = commitMetadataBounds(splitter)) {
   const details = splitter.closest('.commit-detail');
-  const { minimum, maximum } = commitMetadataBounds(splitter);
   const next = Math.round(clamp(height, minimum, maximum));
   ui.commitMetadataHeight = next;
   details?.style.setProperty('--commit-metadata-height', `${next}px`);
@@ -3080,24 +3081,38 @@ function finishCommitDetailResize(commit = true) {
   resize.splitter.removeEventListener('pointermove', resize.move);
   resize.splitter.removeEventListener('pointerup', resize.complete);
   resize.splitter.removeEventListener('pointercancel', resize.cancel);
+  resize.splitter.removeEventListener('lostpointercapture', resize.cancel);
   if (resize.splitter.hasPointerCapture?.(resize.pointerId)) resize.splitter.releasePointerCapture?.(resize.pointerId);
   document.body.classList.remove('commit-detail-resizing');
   activeCommitDetailResize = undefined;
+  if (!resize.changed) return;
   if (commit) persist();
-  else applyCommitMetadataHeight(resize.splitter, resize.initialHeight);
+  else {
+    ui.commitMetadataHeight = resize.initialPreference;
+    resize.splitter.closest('.commit-detail')?.style.setProperty('--commit-metadata-height', `${resize.initialPreference}px`);
+    resize.splitter.setAttribute('aria-valuenow', String(resize.initialHeight));
+  }
 }
 
 function startCommitDetailResize(event) {
   if (event.button !== 0 || activeCommitDetailResize) return;
   const splitter = event.currentTarget;
-  const details = splitter.closest('.commit-detail');
-  if (!details) return;
+  const metadata = splitter.previousElementSibling;
+  if (!metadata?.matches('.commit-metadata')) return;
   event.preventDefault();
-  const initialHeight = applyCommitMetadataHeight(splitter, ui.commitMetadataHeight);
+  // The pane can render shorter than its saved preference. Anchor the gesture
+  // to the visible height and the point on the grip the user actually grabbed.
+  const initialHeight = metadata.getBoundingClientRect().height;
+  const initialY = event.clientY;
+  const initialPreference = ui.commitMetadataHeight;
+  const bounds = commitMetadataBounds(splitter);
   const pointerId = event.pointerId;
   const move = (pointerEvent) => {
     if (pointerEvent.pointerId !== pointerId) return;
-    applyCommitMetadataHeight(splitter, pointerEvent.clientY - details.querySelector('.commit-metadata').getBoundingClientRect().top);
+    const delta = pointerEvent.clientY - initialY;
+    if (delta === 0 && !resize.changed) return;
+    applyCommitMetadataHeight(splitter, initialHeight + delta, bounds);
+    resize.changed = true;
   };
   const complete = (pointerEvent) => {
     if (pointerEvent.pointerId === pointerId) finishCommitDetailResize(true);
@@ -3105,11 +3120,13 @@ function startCommitDetailResize(event) {
   const cancel = (pointerEvent) => {
     if (pointerEvent.pointerId === pointerId) finishCommitDetailResize(false);
   };
-  activeCommitDetailResize = { splitter, pointerId, initialHeight, move, complete, cancel };
+  const resize = { splitter, pointerId, initialHeight, initialPreference, changed: false, move, complete, cancel };
+  activeCommitDetailResize = resize;
   splitter.setPointerCapture?.(pointerId);
   splitter.addEventListener('pointermove', move);
   splitter.addEventListener('pointerup', complete);
   splitter.addEventListener('pointercancel', cancel);
+  splitter.addEventListener('lostpointercapture', cancel);
   document.body.classList.add('commit-detail-resizing');
 }
 
@@ -3118,11 +3135,12 @@ function adjustCommitMetadataHeight(event) {
   const splitter = event.currentTarget;
   const { minimum, maximum } = commitMetadataBounds(splitter);
   const step = event.shiftKey ? 24 : 12;
+  const current = splitter.previousElementSibling?.getBoundingClientRect().height ?? ui.commitMetadataHeight;
   const height = event.key === 'Home'
     ? minimum
     : event.key === 'End'
       ? maximum
-      : ui.commitMetadataHeight + (event.key === 'ArrowDown' ? step : -step);
+      : current + (event.key === 'ArrowDown' ? step : -step);
   event.preventDefault();
   applyCommitMetadataHeight(splitter, height);
   persist();

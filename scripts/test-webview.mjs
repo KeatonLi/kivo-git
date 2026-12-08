@@ -60,6 +60,56 @@ async function dragVertical(page, selector, delta) {
   await page.mouse.up();
 }
 
+async function verifyHistoryDetailResize(page, openHistory) {
+  await page.setViewportSize({ width: 1360, height: 640 });
+  await openHistory('surface=history');
+  const grip = page.locator('[data-commit-detail-splitter]');
+  const metadata = page.locator('.commit-metadata');
+  await grip.waitFor();
+  const height = async () => (await metadata.boundingBox()).height;
+  const initialHeight = await height();
+  assert.ok((await grip.boundingBox()).height >= 12, 'The History detail resize grip must have a generous hit area.');
+  for (const edge of ['top', 'center', 'bottom']) {
+    const rect = await grip.boundingBox();
+    const x = rect.x + rect.width / 2;
+    const y = rect.y + (edge === 'top' ? 1 : edge === 'bottom' ? rect.height - 1 : rect.height / 2);
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    assert.equal(await height(), initialHeight, `Grabbing the ${edge} must not resize the pane.`);
+    await page.mouse.move(x, y + 1);
+    assert.equal(await height(), initialHeight + 1, `A one-pixel drag from the ${edge} must move exactly one pixel.`);
+    await page.mouse.move(x + rect.width, y + 32);
+    assert.equal(await height(), initialHeight + 32, 'The grip must keep tracking outside the detail pane.');
+    await page.keyboard.press('Escape');
+    await page.mouse.up();
+    assert.equal(await height(), initialHeight, 'Escape restores the pre-drag height.');
+    assert.equal(await page.locator('body.commit-detail-resizing').count(), 0);
+  }
+
+  await dragVertical(page, '[data-commit-detail-splitter]', -30);
+  assert.equal(await height(), initialHeight - 30, 'Releasing the grip keeps the new size.');
+  await page.evaluate(() => sessionStorage.setItem('kivo-fixture-state', JSON.stringify(window.__vscodeState)));
+  await page.reload();
+  await grip.waitFor();
+  await page.evaluate(() => sessionStorage.removeItem('kivo-fixture-state'));
+  assert.equal(await height(), initialHeight - 30, 'The resize survives webview reload.');
+  await grip.focus();
+  await page.keyboard.press('Home');
+  assert.equal(await height(), 96, 'Keyboard resizing goes to the minimum.');
+  await page.keyboard.press('Shift+ArrowDown');
+  assert.equal(await height(), 120, 'Keyboard resizing stays available.');
+  await page.keyboard.press('End');
+  const files = page.locator('.commit-files-panel');
+  assert.ok(await files.evaluate(node => {
+    const pane = node.closest('.commit-detail');
+    return node.getBoundingClientRect().height >= Number.parseFloat(getComputedStyle(node).minHeight) &&
+      pane.scrollHeight <= pane.clientHeight + 1;
+  }),
+    'Resizing must preserve room for Changed Files.');
+  await grip.dblclick();
+  assert.equal(await height(), initialHeight, 'Double-click restores the default height.');
+}
+
 async function historyReadingPosition(page) {
   return page.locator('[data-graph-list]').evaluate((list) => {
     const bounds = list.getBoundingClientRect();
@@ -135,6 +185,28 @@ async function verifyHistoryViewportCoverage(page, openHistory) {
   });
   assert.equal(fastJumpTop, 1100, 'An offscreen row cannot anchor a snapshot over a newer scrollbar jump.');
   await covered('Fast jump during a snapshot', 1100);
+
+  await page.evaluate(() => emit({ type: 'snapshot', payload: { ...window.__scrollCoverageFixture, commitsHasMore: true } }));
+  await page.locator('[data-graph-list]').evaluate(list => { list.scrollTop = list.scrollHeight; });
+  await page.waitForFunction(() => window.__vscodeMessages.some(message => message.type === 'loadMoreCommits'));
+  await covered('Waiting for an older page');
+  const beforeAppend = await historyReadingPosition(page);
+  await page.evaluate(() => {
+    const snapshot = window.__scrollCoverageFixture;
+    const older = Array.from({ length: 80 }, (_, index) => ({
+      ...snapshot.commits.at(-1),
+      hash: (index + 161).toString(16).padStart(40, '0'),
+      subject: `Older history commit ${index + 161} ${'with a long subject '.repeat(index % 4)}`
+    }));
+    emit({ type: 'snapshot', payload: { ...snapshot, commits: [...snapshot.commits, ...older] } });
+  });
+  await covered('Appending a page without moving the reader', beforeAppend.scrollTop);
+  assert.equal((await historyReadingPosition(page)).hash, beforeAppend.hash, 'Appending history preserves the top visible commit.');
+  await page.setViewportSize({ width: 950, height: 760 });
+  for (const top of [5300, 2300, 4900]) {
+    await page.locator('[data-graph-list]').evaluate((list, value) => { list.scrollTop = value; }, top);
+    await covered('Fast scroll across the appended page after resizing', top);
+  }
 }
 
 try {
@@ -153,6 +225,7 @@ try {
   await verifyCheckoutRecovery(page, query => openSurface(page, query));
   await verifyInteractionMotion(page, query => openSurface(page, query));
   await verifyHistoryPresentation(page, query => openSurface(page, query));
+  await verifyHistoryDetailResize(page, query => openSurface(page, query));
   await verifyHistoryViewportCoverage(page, query => openSurface(page, query));
   await verifyWorktreeReview(page, query => openSurface(page, query));
 
