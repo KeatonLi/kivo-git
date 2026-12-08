@@ -19,6 +19,7 @@ const LOG_DETAIL_DEFAULT_WIDTH = 306;
 const LOG_DETAIL_MIN_HEIGHT = 112;
 const LOG_DETAIL_DEFAULT_HEIGHT = 190;
 const COMMIT_METADATA_MIN_HEIGHT = 96;
+const COMMIT_METADATA_COMPACT_MIN_HEIGHT = 22;
 const COMMIT_METADATA_DEFAULT_HEIGHT = 180;
 const COMMIT_PANEL_MIN_HEIGHT = 0;
 const COMMIT_PANEL_COMPACT_HEIGHT = 48;
@@ -85,7 +86,7 @@ const ui = {
     ? Math.max(LOG_DETAIL_MIN_HEIGHT, restoredDetailHeight)
     : LOG_DETAIL_DEFAULT_HEIGHT,
   commitMetadataHeight: Number.isFinite(restoredCommitMetadataHeight)
-    ? Math.max(COMMIT_METADATA_MIN_HEIGHT, restoredCommitMetadataHeight)
+    ? Math.max(COMMIT_METADATA_COMPACT_MIN_HEIGHT, restoredCommitMetadataHeight)
     : COMMIT_METADATA_DEFAULT_HEIGHT,
   commitMessageHeight: Number.isFinite(restoredCommitPanelHeight)
     ? clamp(restoredCommitPanelHeight, COMMIT_PANEL_MIN_HEIGHT, COMMIT_PANEL_MAX_HEIGHT)
@@ -432,7 +433,7 @@ function restoreRepositoryState(root, state = {}) {
   ui.logBranchWidth = Number.isFinite(branchWidth) ? clamp(branchWidth, LOG_BRANCH_MIN_WIDTH, LOG_BRANCH_MAX_WIDTH) : LOG_BRANCH_DEFAULT_WIDTH;
   ui.logDetailWidth = Number.isFinite(detailWidth) ? clamp(detailWidth, LOG_DETAIL_MIN_WIDTH, LOG_DETAIL_MAX_WIDTH) : LOG_DETAIL_DEFAULT_WIDTH;
   ui.logDetailHeight = Number.isFinite(detailHeight) ? Math.max(LOG_DETAIL_MIN_HEIGHT, detailHeight) : LOG_DETAIL_DEFAULT_HEIGHT;
-  ui.commitMetadataHeight = Number.isFinite(metadataHeight) ? Math.max(COMMIT_METADATA_MIN_HEIGHT, metadataHeight) : COMMIT_METADATA_DEFAULT_HEIGHT;
+  ui.commitMetadataHeight = Number.isFinite(metadataHeight) ? Math.max(COMMIT_METADATA_COMPACT_MIN_HEIGHT, metadataHeight) : COMMIT_METADATA_DEFAULT_HEIGHT;
   ui.commitMessageHeight = Number.isFinite(panelHeight)
     ? clamp(panelHeight, COMMIT_PANEL_MIN_HEIGHT, COMMIT_PANEL_MAX_HEIGHT)
     : COMMIT_PANEL_DEFAULT_HEIGHT;
@@ -2315,7 +2316,7 @@ function renderCommitDetails(s) {
   if (!commit) {
     return `<aside class="commit-detail commit-detail-empty" id="kivo-log-details" data-detail-commit="${escapeHtml(ui.selectedCommitHash)}" aria-label="Commit details">${toolbar}<div class="inline-empty" role="${ui.commitDetailsError ? 'alert' : 'status'}">${ui.commitDetailsError ? `${escapeHtml(ui.commitDetailsError)} <button data-action="retry-commit">Retry</button>` : `${icon('loading', 'codicon-modifier-spin')} Loading commit details…`}</div></aside>`;
   }
-  const metadataHeight = Math.round(Math.max(COMMIT_METADATA_MIN_HEIGHT, ui.commitMetadataHeight));
+  const metadataHeight = Math.round(ui.commitMetadataHeight);
   const body = commitDetailBody(details?.body, commit.subject);
   const readingPath = ui.historyFile?.hash === ui.selectedCommitHash ? ui.historyFile?.path : undefined;
   const reading = { path: details?.files.some(file => file.path === readingPath) ? readingPath : undefined, firstSeen: false };
@@ -2328,7 +2329,7 @@ function renderCommitDetails(s) {
       ${body ? `<p class="commit-body">${escapeHtml(body)}</p>` : ''}
       ${details?.parents?.length ? `<div class="detail-parents"><span>Parents</span>${details.parents.map((parent) => `<code title="${escapeHtml(parent)}">${escapeHtml(parent.slice(0, 8))}</code>`).join('')}</div>` : ''}
     </div>
-    <div class="commit-detail-splitter" data-commit-detail-splitter role="separator" aria-label="Resize commit information and changed files" aria-orientation="horizontal" aria-valuemin="${COMMIT_METADATA_MIN_HEIGHT}" aria-valuenow="${metadataHeight}" tabindex="0" title="Drag to resize. Double-click to reset."></div>
+    <div class="commit-detail-splitter" data-commit-detail-splitter role="separator" aria-label="Resize commit information and changed files" aria-orientation="horizontal" tabindex="0" title="Drag to resize. Double-click to reset."></div>
     <section class="commit-files-panel" aria-labelledby="kivo-log-changed-files">
       <h3 class="details-section-heading"><span id="kivo-log-changed-files">Changed Files</span>${details ? `<span class="details-count">${details.files.length}</span>` : ''}</h3>
       ${ui.commitDetailsLoading && !details ? `<div class="detail-loading">${icon('loading', 'codicon-modifier-spin')} Loading changed files…</div>` : ''}
@@ -3188,13 +3189,25 @@ function resetLogDetailSize(event) {
 function commitMetadataBounds(splitter) {
   const details = splitter.closest('.commit-detail');
   const toolbarHeight = details?.querySelector('.commit-detail-toolbar')?.getBoundingClientRect().height || 38;
+  const metadata = splitter.previousElementSibling;
+  const metadataMinimum = metadata ? Number.parseFloat(getComputedStyle(metadata).minHeight) : NaN;
+  const minimum = Number.isFinite(metadataMinimum) ? Math.ceil(metadataMinimum) : COMMIT_METADATA_MIN_HEIGHT;
   const files = details?.querySelector('.commit-files-panel');
   const filesMinimum = files ? Number.parseFloat(getComputedStyle(files).minHeight) || 0 : 0;
   const available = details?.clientHeight || 0;
   const maximum = available
-    ? Math.max(COMMIT_METADATA_MIN_HEIGHT, Math.floor(available - toolbarHeight - splitter.offsetHeight - filesMinimum))
+    ? Math.max(minimum, Math.floor(available - toolbarHeight - splitter.offsetHeight - filesMinimum))
     : COMMIT_METADATA_DEFAULT_HEIGHT * 2;
-  return { minimum: COMMIT_METADATA_MIN_HEIGHT, maximum };
+  return { minimum, maximum };
+}
+
+function refreshCommitMetadataAria(splitter) {
+  const metadata = splitter.previousElementSibling;
+  if (!metadata || splitter.offsetHeight === 0) return;
+  const { minimum, maximum } = commitMetadataBounds(splitter);
+  splitter.setAttribute('aria-valuemin', String(minimum));
+  splitter.setAttribute('aria-valuemax', String(maximum));
+  splitter.setAttribute('aria-valuenow', String(Math.round(metadata.getBoundingClientRect().height)));
 }
 
 function applyCommitMetadataHeight(splitter, height, { minimum, maximum } = commitMetadataBounds(splitter)) {
@@ -3223,7 +3236,7 @@ function finishCommitDetailResize(commit = true) {
   else {
     ui.commitMetadataHeight = resize.initialPreference;
     resize.splitter.closest('.commit-detail')?.style.setProperty('--commit-metadata-height', `${resize.initialPreference}px`);
-    resize.splitter.setAttribute('aria-valuenow', String(resize.initialHeight));
+    refreshCommitMetadataAria(resize.splitter);
   }
 }
 
@@ -3259,7 +3272,7 @@ function startCommitDetailResize(event) {
   const cancel = (pointerEvent) => {
     if (pointerEvent.pointerId === pointerId) finishCommitDetailResize(false);
   };
-  const resize = { splitter, pointerId, initialHeight, initialPreference, changed: false, move, complete, cancel };
+  const resize = { splitter, pointerId, initialPreference, changed: false, move, complete, cancel };
   activeCommitDetailResize = resize;
   splitter.setPointerCapture?.(pointerId);
   splitter.addEventListener('pointermove', move);
@@ -3874,6 +3887,8 @@ function bind() {
   once('[data-commit-detail-splitter]', 'pointerdown', startCommitDetailResize);
   once('[data-commit-detail-splitter]', 'dblclick', resetCommitMetadataHeight);
   once('[data-commit-detail-splitter]', 'keydown', adjustCommitMetadataHeight);
+  once('[data-commit-detail-splitter]', 'focus', (event) => refreshCommitMetadataAria(event.currentTarget));
+  if (document.activeElement?.matches('[data-commit-detail-splitter]')) refreshCommitMetadataAria(document.activeElement);
   once('#commit-message', 'focus', () => {
     if (ui.commitMessageHeight === 0) { applyCommitPanelHeight(app.querySelector('[data-commit-panel-splitter]'), COMMIT_PANEL_DEFAULT_HEIGHT); persist(); }
   });

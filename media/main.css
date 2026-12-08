@@ -1262,6 +1262,7 @@ body[data-surface="history"] .content { min-width: 0; background: var(--vscode-p
 .parity-mode .load-more { min-height: 30px; margin: 10px auto; padding: 5px 11px; border-radius: 4px; font-size: 11px; }
 .parity-mode .log-workspace .commit-detail {
   grid-area: details;
+  container-type: size;
   min-width: 0;
   min-height: 0;
   max-height: none;
@@ -1283,7 +1284,12 @@ body[data-surface="history"] .content { min-width: 0; background: var(--vscode-p
   border-bottom: 1px solid var(--vscode-panel-border, var(--border-subtle));
 }
 .parity-mode .commit-detail-caption { color: var(--muted); font-size: 11px; font-weight: 500; }
-.parity-mode .commit-files-panel { flex: 1 1 auto; min-height: 96px; padding: 4px 8px 9px; border-bottom: 0; }
+/* Keep the split usable when the VS Code bottom panel is shallow. Only the
+   two sections scroll; their combined minimum must leave room to drag. */
+.parity-mode .commit-detail > :is(.commit-metadata, .commit-files-panel) {
+  min-height: clamp(22px, calc(50cqh - 42px), 96px);
+}
+.parity-mode .commit-files-panel { flex: 1 1 0; min-height: 96px; padding: 4px 8px 9px; border-bottom: 0; }
 .parity-mode .details-section-heading { min-height: 24px; margin: 0; padding-inline: 4px; font-size: 12px; font-weight: 600; }
 .parity-mode .details-count { font-variant-numeric: tabular-nums; }
 .parity-mode .commit-files { gap: 0; margin-top: 2px; }
