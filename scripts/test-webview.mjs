@@ -14,6 +14,8 @@ import { verifyDiffReadingPosition } from './diff-reading-regressions.mjs';
 import { verifyCommitUx } from './commit-ux-regressions.mjs';
 import { verifyPushUx } from './push-ux-regressions.mjs';
 import { verifyHistoryUx } from './history-ux-regressions.mjs';
+import { verifyHistorySplitters } from './history-splitter-regressions.mjs';
+import { verifyHistoryGap } from './history-gap-regressions.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const require = createRequire(import.meta.url);
@@ -128,7 +130,7 @@ async function verifyHistoryViewportCoverage(page, openHistory) {
     const root = '/kivo-scroll-regression';
     repositoryStates[root] = { graphScrollTop: 15000 };
     const base = fixture.commits[0];
-    const commits = Array.from({ length: 160 }, (_, index) => ({
+    const commits = Array.from({ length: 240 }, (_, index) => ({
       ...base,
       hash: (index + 1).toString(16).padStart(40, '0'),
       subject: `Scroll coverage commit ${index + 1}`,
@@ -198,8 +200,8 @@ async function verifyHistoryViewportCoverage(page, openHistory) {
     const snapshot = window.__scrollCoverageFixture;
     const older = Array.from({ length: 80 }, (_, index) => ({
       ...snapshot.commits.at(-1),
-      hash: (index + 161).toString(16).padStart(40, '0'),
-      subject: `Older history commit ${index + 161} ${'with a long subject '.repeat(index % 4)}`
+      hash: (index + 241).toString(16).padStart(40, '0'),
+      subject: `Older history commit ${index + 241} ${'with a long subject '.repeat(index % 4)}`
     }));
     emit({ type: 'snapshot', payload: { ...snapshot, commits: [...snapshot.commits, ...older] } });
   });
@@ -229,7 +231,9 @@ try {
   await verifyInteractionMotion(page, query => openSurface(page, query));
   await verifyHistoryPresentation(page, query => openSurface(page, query));
   await verifyHistoryDetailResize(page, query => openSurface(page, query));
+  await verifyHistorySplitters(page, query => openSurface(page, query));
   await verifyHistoryViewportCoverage(page, query => openSurface(page, query));
+  await verifyHistoryGap(page, query => openSurface(page, query));
   await verifyCommitUx(page, query => openSurface(page, query));
   await verifyPushUx(page, query => openSurface(page, query));
   await verifyHistoryUx(page, query => openSurface(page, query));

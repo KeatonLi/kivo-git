@@ -33,6 +33,11 @@ const GRAPH_MIN_WIDTH = 64;
 const GRAPH_ROW_HEIGHT = 44;
 const GRAPH_BOTTOM_EPSILON = 2;
 const GRAPH_VIRTUAL_OVERSCAN = 12;
+// The first 80-commit page (or two pages with a simple graph) remains mounted
+// so direct native scrolling never passes through a spacer in common histories.
+const GRAPH_UNWINDOWED_FIRST_PAGE = 80;
+const GRAPH_UNWINDOWED_LIMIT = 160;
+const GRAPH_UNWINDOWED_LANES = 4;
 const clamp = (value, minimum, maximum) => Math.max(minimum, Math.min(maximum, value));
 const restoredBranchWidth = Number(initialRepositoryState.logBranchWidth);
 const restoredDetailWidth = Number(initialRepositoryState.logDetailWidth);
@@ -624,7 +629,10 @@ function graphIndexAt(offsets, position) {
 }
 
 function graphRenderWindow(commits) {
-  if (!commits.length) return { start: 0, end: 0, topSpacer: 0, bottomSpacer: 0 };
+  if (commits.length <= GRAPH_UNWINDOWED_FIRST_PAGE ||
+      commits.length <= GRAPH_UNWINDOWED_LIMIT && graphLayoutFor(commits).laneCount <= GRAPH_UNWINDOWED_LANES) {
+    return { start: 0, end: commits.length, topSpacer: 0, bottomSpacer: 0 };
+  }
   const offsets = graphOffsets(commits);
   const top = ui.graphScrollTop;
   const bottom = top + (ui.graphViewportHeight || GRAPH_ROW_HEIGHT * 18);
@@ -720,6 +728,15 @@ function onGraphScroll(event) {
   const list = event.currentTarget;
   const scrollTop = list.scrollTop;
   ui.graphScrollTop = scrollTop;
+  const rendered = list.querySelector?.('[data-graph-window]');
+  if (rendered?.getBoundingClientRect && Number(list.getAttribute('aria-setsize')) > Number(rendered.dataset.windowEnd) - Number(rendered.dataset.windowStart)) {
+    // Momentum or a scrollbar jump can move into an estimated spacer before
+    // the queued frame. Only pay for a synchronous window swap in that case.
+    const viewport = list.getBoundingClientRect();
+    const bounds = rendered.getBoundingClientRect();
+    const historyEnd = list.querySelector('.graph-load-sentinel')?.getBoundingClientRect().top ?? viewport.bottom;
+    if (bounds.top > viewport.top + 1 || bounds.bottom < Math.min(viewport.bottom, historyEnd) - 1) render();
+  }
   scheduleGraphWindow(list);
   if (list.scrollHeight > list.clientHeight && scrollTop + list.clientHeight >= list.scrollHeight - GRAPH_BOTTOM_EPSILON) {
     requestMoreHistory(scrollTop);
@@ -1050,6 +1067,9 @@ function patchApp(html) {
   if (focusedCommit && document.activeElement === document.body) {
     const row = app.querySelector(`[data-commit="${CSS.escape(focusedCommit)}"]`);
     if (row && !row.closest('[inert]')) row.focus({ preventScroll: true });
+  }
+  if (sameRepository && activeElement?.id === 'kivo-history-page-more' && document.activeElement === document.body) {
+    (app.querySelector('#kivo-history-page-more') || app.querySelector('#kivo-history-page-end'))?.focus({ preventScroll: true });
   }
   // DOM changes must not rewind a newer wheel/trackpad position on a later frame.
   if (graphList?.isConnected && Math.abs(graphList.scrollTop - ui.graphScrollTop) > .5) {
@@ -2645,7 +2665,7 @@ function renderGraph(s) {
         ${renderLogFilterBar(s, commits)}
         ${ui.selectedCommitHashes.size > 1 && !ui.commitRangeDragging ? `<div class="history-selection-bar"><span role="status">${ui.selectedCommitHashes.size} commits selected</span><button class="history-selection-action" data-action="cherry-pick-selected" title="${escapeHtml(cherryPickUnavailable() || `Apply to ${s.branch}`)}" ${cherryPickUnavailable() ? 'disabled' : ''}>Cherry-pick…</button><button class="idea-toolbar-button" data-action="close-commit" aria-label="Clear selected commits">${icon('close')}</button></div>` : ''}
         <div class="log-column-header" aria-hidden="true" style="--graph-width:${graphWidth}px"><span data-log-column="graph">${document.body.dataset.locale === 'zh' ? '分支图' : 'Graph'}</span><span data-log-column="commit">${document.body.dataset.locale === 'zh' ? '提交' : 'Commit'}</span></div>
-        <div class="graph-list ${graph.compressed ? 'graph-compressed' : ''} ${ui.graphLoadingMore ? 'is-loading' : ''}" id="kivo-graph-list" data-graph-list role="listbox" aria-multiselectable="true" aria-label="Commit history${graph.compressed ? `, compact ${laneCount}-lane topology` : ''}" aria-busy="${ui.graphLoadingMore || ui.historyRefLoading || ui.historySearchLoading}" aria-setsize="${commits.length}" style="--lane-count:${laneCount};--graph-width:${graphWidth}px;--graph-row-height:${GRAPH_ROW_HEIGHT}px">${ui.historyRefLoading || ui.historySearchLoading && !commits.length ? `<div class="inline-empty" role="status">${icon('loading', 'codicon-modifier-spin')} ${ui.historyRefLoading ? 'Loading branch history…' : 'Searching complete history…'}</div>` : commits.length ? `<div class="graph-rows" id="kivo-graph-rows"><div class="graph-virtual-spacer" id="kivo-graph-top" aria-hidden="true" style="height:${windowed.topSpacer}px"></div><div class="graph-row-window" id="kivo-graph-window" data-graph-window data-window-start="${windowed.start}" data-window-end="${windowed.end}">${visibleCommits.map((commit, index) => renderHistoryRow(commit, graph, s, windowed.start + index, focusHash)).join('')}</div><div class="graph-virtual-spacer" id="kivo-graph-bottom" aria-hidden="true" style="height:${windowed.bottomSpacer}px"></div></div>` : `<div class="inline-empty" role="status">${ui.historySearchError ? `Search failed. <button data-action="retry-history-search">Retry</button>` : historySearchActive() ? 'No matching commits in this repository' : 'No commits yet'}</div>`}${commits.length && !ui.historyRefLoading ? `<div class="graph-load-sentinel" role="status">${ui.graphLoadingMore ? `${icon('loading', 'codicon-modifier-spin')}<span>Loading older commits…</span>` : hasMore ? 'Scroll to the bottom for older commits' : 'End of history'}</div>` : ''}</div>
+        <div class="graph-list ${graph.compressed ? 'graph-compressed' : ''} ${ui.graphLoadingMore ? 'is-loading' : ''}" id="kivo-graph-list" data-graph-list role="listbox" aria-multiselectable="true" aria-label="Commit history${graph.compressed ? `, compact ${laneCount}-lane topology` : ''}" aria-busy="${ui.graphLoadingMore || ui.historyRefLoading || ui.historySearchLoading}" aria-setsize="${commits.length}" style="--lane-count:${laneCount};--graph-width:${graphWidth}px;--graph-row-height:${GRAPH_ROW_HEIGHT}px">${ui.historyRefLoading || ui.historySearchLoading && !commits.length ? `<div class="inline-empty" role="status">${icon('loading', 'codicon-modifier-spin')} ${ui.historyRefLoading ? 'Loading branch history…' : 'Searching complete history…'}</div>` : commits.length ? `<div class="graph-rows" id="kivo-graph-rows"><div class="graph-virtual-spacer" id="kivo-graph-top" aria-hidden="true" style="height:${windowed.topSpacer}px"></div><div class="graph-row-window" id="kivo-graph-window" data-graph-window data-window-start="${windowed.start}" data-window-end="${windowed.end}">${visibleCommits.map((commit, index) => renderHistoryRow(commit, graph, s, windowed.start + index, focusHash)).join('')}</div><div class="graph-virtual-spacer" id="kivo-graph-bottom" aria-hidden="true" style="height:${windowed.bottomSpacer}px"></div></div>` : `<div class="inline-empty" role="status">${ui.historySearchError ? `Search failed. <button data-action="retry-history-search">Retry</button>` : historySearchActive() ? 'No matching commits in this repository' : 'No commits yet'}</div>`}${commits.length && !ui.historyRefLoading ? `<div class="graph-load-sentinel" id="kivo-history-page-end" tabindex="-1">${hasMore ? `<button type="button" id="kivo-history-page-more" data-action="load-more-commits" aria-disabled="${ui.graphLoadingMore || ui.historySearchLoading || ui.busy}">${ui.graphLoadingMore ? `${icon('loading', 'codicon-modifier-spin')} Loading older commits…` : 'Load older commits'}</button>` : '<span>End of history</span>'}</div>` : ''}</div>
       </section>
       <div class="log-detail-splitter" data-log-detail-splitter role="separator" aria-label="Resize commit history and details" aria-controls="kivo-log-history kivo-log-details" aria-orientation="${detailUsesRows ? 'horizontal' : 'vertical'}" aria-valuemin="${detailMinimum}" aria-valuemax="${detailMaximum}" aria-valuenow="${detailSize}" tabindex="0" title="Drag to resize. Double-click to reset."></div>
       ${renderCommitDetails(s)}
@@ -3019,23 +3039,40 @@ function logDetailBounds(splitter) {
   if (usesRows) {
     const toolbarHeight = workspace?.querySelector('.log-action-toolbar')?.offsetHeight || 0;
     const maximum = workspace?.clientHeight
-      ? Math.max(LOG_DETAIL_MIN_HEIGHT, workspace.clientHeight - toolbarHeight - 138)
+      ? Math.max(LOG_DETAIL_MIN_HEIGHT, workspace.clientHeight - toolbarHeight - 132 - splitter.offsetHeight)
       : LOG_DETAIL_DEFAULT_HEIGHT * 2;
     return { minimum: LOG_DETAIL_MIN_HEIGHT, maximum };
   }
   const branchWidth = workspace?.querySelector('.log-branch-pane')?.getBoundingClientRect().width || ui.logBranchWidth;
-  const historyMinimum = window.matchMedia('(max-width: 1180px)').matches ? 300 : 430;
+  // Compact columns already reserve graph space via the CSS percentage caps.
+  // A separate 300px clamping rule could disagree with the rendered grid.
+  const historyMinimum = window.matchMedia('(max-width: 1180px)').matches ? 0 : 430;
   const availableWidth = workspace?.clientWidth || 0;
+  const railWidth = (workspace?.querySelector('.log-splitter')?.offsetWidth || 0) + splitter.offsetWidth;
+  const widthCap = workspace ? Number.parseFloat(getComputedStyle(workspace).getPropertyValue('--log-detail-width-cap')) : NaN;
   const maximum = availableWidth
-    ? Math.min(LOG_DETAIL_MAX_WIDTH, Math.max(LOG_DETAIL_MIN_WIDTH, availableWidth - branchWidth - 12 - historyMinimum))
+    ? Math.max(LOG_DETAIL_MIN_WIDTH, Math.floor(Math.min(LOG_DETAIL_MAX_WIDTH,
+        availableWidth - branchWidth - railWidth - historyMinimum,
+        availableWidth * (Number.isFinite(widthCap) ? widthCap / 100 : 1))))
     : LOG_DETAIL_MAX_WIDTH;
   return { minimum: LOG_DETAIL_MIN_WIDTH, maximum };
 }
 
-function applyLogDetailSize(splitter, size) {
-  const workspace = splitter.closest('.log-workspace');
+function refreshLogDetailAria(splitter) {
   const usesRows = logDetailUsesRows();
+  const details = splitter.closest('.log-workspace')?.querySelector('.commit-detail');
+  if (!details || splitter.offsetWidth === 0 || splitter.offsetHeight === 0) return;
   const { minimum, maximum } = logDetailBounds(splitter);
+  const rect = details.getBoundingClientRect();
+  const size = usesRows ? rect.height : rect.width;
+  splitter.setAttribute('aria-orientation', usesRows ? 'horizontal' : 'vertical');
+  splitter.setAttribute('aria-valuemin', String(minimum));
+  splitter.setAttribute('aria-valuemax', String(maximum));
+  splitter.setAttribute('aria-valuenow', String(Math.round(size)));
+}
+
+function applyLogDetailSize(splitter, size, { minimum, maximum } = logDetailBounds(splitter), usesRows = logDetailUsesRows()) {
+  const workspace = splitter.closest('.log-workspace');
   const next = Math.round(clamp(size, minimum, maximum));
   if (usesRows) {
     ui.logDetailHeight = next;
@@ -3057,12 +3094,20 @@ function finishLogDetailResize(commit = true) {
   resize.splitter.removeEventListener('pointermove', resize.move);
   resize.splitter.removeEventListener('pointerup', resize.complete);
   resize.splitter.removeEventListener('pointercancel', resize.cancel);
+  resize.splitter.removeEventListener('lostpointercapture', resize.cancel);
   if (resize.splitter.hasPointerCapture?.(resize.pointerId)) resize.splitter.releasePointerCapture?.(resize.pointerId);
   document.body.classList.remove('log-detail-resizing');
   delete document.body.dataset.resizeAxis;
   activeLogDetailResize = undefined;
+  if (!resize.changed) return;
   if (commit) persist();
-  else applyLogDetailSize(resize.splitter, resize.initialSize);
+  else {
+    const property = resize.usesRows ? 'logDetailHeight' : 'logDetailWidth';
+    ui[property] = resize.initialPreference;
+    const cssProperty = resize.usesRows ? '--log-detail-height' : '--log-detail-width';
+    resize.splitter.closest('.log-workspace')?.style.setProperty(cssProperty, `${resize.initialPreference}px`);
+    resize.splitter.setAttribute('aria-valuenow', String(Math.round(resize.initialSize)));
+  }
 }
 
 function startLogDetailResize(event) {
@@ -3070,14 +3115,27 @@ function startLogDetailResize(event) {
   const splitter = event.currentTarget;
   const workspace = splitter.closest('.log-workspace');
   if (!workspace || getComputedStyle(splitter).display === 'none') return;
+  const details = workspace.querySelector('.commit-detail');
+  if (!details) return;
   event.preventDefault();
   const usesRows = logDetailUsesRows();
-  const initialSize = applyLogDetailSize(splitter, usesRows ? ui.logDetailHeight : ui.logDetailWidth);
+  const rect = details.getBoundingClientRect();
+  const initialSize = usesRows ? rect.height : rect.width;
+  const initialPreference = usesRows ? ui.logDetailHeight : ui.logDetailWidth;
+  const bounds = logDetailBounds(splitter);
+  let size = initialSize;
+  let previous = usesRows ? event.clientY : event.clientX;
   const pointerId = event.pointerId;
   const move = (pointerEvent) => {
     if (pointerEvent.pointerId !== pointerId) return;
-    const bounds = workspace.getBoundingClientRect();
-    applyLogDetailSize(splitter, usesRows ? bounds.bottom - pointerEvent.clientY : bounds.right - pointerEvent.clientX);
+    const current = usesRows ? pointerEvent.clientY : pointerEvent.clientX;
+    if (current === previous) return;
+    const next = clamp(size + previous - current, bounds.minimum, bounds.maximum);
+    previous = current;
+    if (next === size) return;
+    size = next;
+    applyLogDetailSize(splitter, size, bounds, usesRows);
+    resize.changed = true;
   };
   const complete = (pointerEvent) => {
     if (pointerEvent.pointerId === pointerId) finishLogDetailResize(true);
@@ -3085,11 +3143,13 @@ function startLogDetailResize(event) {
   const cancel = (pointerEvent) => {
     if (pointerEvent.pointerId === pointerId) finishLogDetailResize(false);
   };
-  activeLogDetailResize = { splitter, pointerId, initialSize, move, complete, cancel };
+  const resize = { splitter, pointerId, initialSize, initialPreference, usesRows, changed: false, move, complete, cancel };
+  activeLogDetailResize = resize;
   splitter.setPointerCapture?.(pointerId);
   splitter.addEventListener('pointermove', move);
   splitter.addEventListener('pointerup', complete);
   splitter.addEventListener('pointercancel', cancel);
+  splitter.addEventListener('lostpointercapture', cancel);
   document.body.classList.add('log-detail-resizing');
   document.body.dataset.resizeAxis = usesRows ? 'row' : 'column';
 }
@@ -3099,7 +3159,8 @@ function adjustLogDetailSize(event) {
   const usesRows = logDetailUsesRows();
   const { minimum, maximum } = logDetailBounds(splitter);
   const step = event.shiftKey ? 24 : 12;
-  const current = usesRows ? ui.logDetailHeight : ui.logDetailWidth;
+  const rect = splitter.closest('.log-workspace')?.querySelector('.commit-detail')?.getBoundingClientRect();
+  const current = usesRows ? rect?.height ?? ui.logDetailHeight : rect?.width ?? ui.logDetailWidth;
   let size;
   if (usesRows && event.key === 'ArrowUp') size = current + step;
   if (usesRows && event.key === 'ArrowDown') size = current - step;
@@ -3170,15 +3231,21 @@ function startCommitDetailResize(event) {
   // The pane can render shorter than its saved preference. Anchor the gesture
   // to the visible height and the point on the grip the user actually grabbed.
   const initialHeight = metadata.getBoundingClientRect().height;
-  const initialY = event.clientY;
+  let previousY = event.clientY;
+  let height = initialHeight;
   const initialPreference = ui.commitMetadataHeight;
   const bounds = commitMetadataBounds(splitter);
   const pointerId = event.pointerId;
   const move = (pointerEvent) => {
     if (pointerEvent.pointerId !== pointerId) return;
-    const delta = pointerEvent.clientY - initialY;
-    if (delta === 0 && !resize.changed) return;
-    applyCommitMetadataHeight(splitter, initialHeight + delta, bounds);
+    if (pointerEvent.clientY === previousY) return;
+    // Advance the pointer anchor even at the bounds. Reversing should resize
+    // immediately rather than consuming all the overshoot first.
+    const next = clamp(height + pointerEvent.clientY - previousY, bounds.minimum, bounds.maximum);
+    previousY = pointerEvent.clientY;
+    if (next === height) return;
+    height = next;
+    applyCommitMetadataHeight(splitter, height, bounds);
     resize.changed = true;
   };
   const complete = (pointerEvent) => {
@@ -3797,6 +3864,8 @@ function bind() {
   once('[data-log-detail-splitter]', 'pointerdown', startLogDetailResize);
   once('[data-log-detail-splitter]', 'dblclick', resetLogDetailSize);
   once('[data-log-detail-splitter]', 'keydown', adjustLogDetailSize);
+  once('[data-log-detail-splitter]', 'focus', (event) => refreshLogDetailAria(event.currentTarget));
+  if (document.activeElement?.matches('[data-log-detail-splitter]')) refreshLogDetailAria(document.activeElement);
   once('[data-commit-detail-splitter]', 'pointerdown', startCommitDetailResize);
   once('[data-commit-detail-splitter]', 'dblclick', resetCommitMetadataHeight);
   once('[data-commit-detail-splitter]', 'keydown', adjustCommitMetadataHeight);

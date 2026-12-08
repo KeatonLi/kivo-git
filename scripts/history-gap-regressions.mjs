@@ -1,0 +1,102 @@
+import assert from 'node:assert/strict';
+
+export async function verifyHistoryGap(page, openSurface) {
+  const viewport = page.viewportSize();
+  await page.setViewportSize({ width: 1504, height: 575 });
+  try {
+    await openSurface('surface=history');
+    const branch = await page.evaluate(() => fixture.branch);
+    await page.locator('#kivo-history-filter-ref').selectOption(branch);
+    await page.evaluate(ref => {
+      const hash = n => n.toString(16).padStart(40, '0');
+      const prototype = fixture.commits[0];
+      window.__gapHistory = Array.from({ length: 800 }, (_, i) => ({
+        ...prototype,
+        hash: hash(i + 1), shortHash: (i + 1).toString(16), lane: 0,
+        incomingLanes: i ? [0] : [], parentLanes: i < 799 ? [0] : [],
+        parents: i < 799 ? [hash(i + 2)] : [],
+        refs: i === 0 ? [{ name: ref, kind: 'local', current: true }] : [],
+        author: i % 7 === 0 ? 'A commit author with a long name' : 'Alex Rivera',
+        date: '2026-11-23T09:00:00Z',
+        subject: `fix: #0000 ${'模型显示改进，避免布局遮挡 '.repeat(1 + (i % 6))}${i + 1}`
+      }));
+    }, branch);
+
+    const load = (n, more = true) => page.evaluate(({ n, more }) => {
+      fixture.commits = window.__gapHistory.slice(0, n);
+      fixture.commitsHasMore = more;
+      fixture.headOid = fixture.commits[0].hash;
+      emit({ type: 'snapshot', payload: fixture });
+    }, { n, more });
+
+    const list = page.locator('[data-graph-list]');
+    const jump = (position, dispatchScroll = false, refresh = false) => list.evaluate((node, {
+      position, dispatchScroll, refresh
+    }) => {
+      node.scrollTop = position;
+      if (refresh) {
+        // Change real snapshot data before the browser delivers the scroll event.
+        fixture.commits = fixture.commits.map((commit, index) => index ? commit : { ...commit, subject: commit.subject + ' refreshed' });
+        emit({ type: 'snapshot', payload: fixture });
+      }
+      if (dispatchScroll) node.dispatchEvent(new Event('scroll'));
+      // Intentionally measure in the same JS task, not after animation frames.
+      const viewport = node.getBoundingClientRect();
+      const rows = node.querySelectorAll('.graph-row');
+      const end = Math.min(viewport.bottom, node.querySelector('.graph-load-sentinel').getBoundingClientRect().top);
+      let covered = viewport.top;
+      for (const row of rows) {
+        const bounds = row.getBoundingClientRect();
+        if (bounds.bottom <= covered) continue;
+        if (bounds.top > covered + 1) break;
+        covered = bounds.bottom;
+        if (covered >= end) break;
+      }
+      return { blank: Math.max(0, end - covered), offset: node.scrollTop, mounted: rows.length };
+    }, { position, dispatchScroll, refresh });
+
+    await load(80);
+    assert.match(await page.locator('.log-result-count').textContent(), /80 of 80 loaded/);
+    for (const [position, refresh] of [[1000, false], [1840, false], [2800, true], [1760, false]]) {
+      const result = await jump(position, false, refresh);
+      assert.ok(result.blank <= 1, `80 loaded commits, same-turn jump to ${position}: ${JSON.stringify(result)}`);
+      assert.ok(Math.abs(result.offset - position) <= 1, 'A refresh cannot rewind a fresh scrollbar position.');
+    }
+
+    await page.setViewportSize({ width: 1504, height: 480 });
+    const shortPanel = await jump(1240);
+    assert.ok(shortPanel.blank <= 1, `Short VS Code bottom panel: ${JSON.stringify(shortPanel)}`);
+    await load(160);
+    const secondPage = await jump(5100);
+    assert.equal(secondPage.mounted, 160);
+    assert.ok(secondPage.blank <= 1, `Second page is fully scrollable: ${JSON.stringify(secondPage)}`);
+
+    await load(800);
+    const dense = await jump(19034, true);
+    assert.ok(dense.mounted < 80, 'Large histories must still use bounded virtualization.');
+    assert.ok(dense.blank <= 1, `A large jump must recover within the scroll handler: ${JSON.stringify(dense)}`);
+
+    await page.evaluate(() => {
+      emit({ type: 'operation', root: fixture.root, id: 1, kind: 'fetch', phase: 'loading', message: 'Fetching…' });
+      const list = document.querySelector('[data-graph-list]');
+      list.scrollTop = list.scrollHeight;
+      list.dispatchEvent(new Event('scroll'));
+    });
+    const more = page.locator('#kivo-history-page-more');
+    await more.waitFor();
+    assert.equal(await more.getAttribute('aria-disabled'), 'true');
+    assert.equal(await page.evaluate(() => window.__vscodeMessages.filter(m => m.type === 'loadMoreCommits').length), 0);
+
+    await page.evaluate(() => emit({ type: 'operation', root: fixture.root, id: 1, kind: 'fetch', phase: 'success', message: 'Fetch complete' }));
+    assert.equal(await more.getAttribute('aria-disabled'), 'false');
+    await more.press('Enter');
+    await more.press('Enter');
+    assert.equal(await page.evaluate(() => window.__vscodeMessages.filter(m => m.type === 'loadMoreCommits').length), 1, 'Keyboard paging works after a Git operation, without duplicate requests.');
+    await load(800, false);
+    await page.locator('#kivo-history-page-end').getByText('End of history').waitFor();
+    assert.equal(await page.locator('#kivo-history-page-end').evaluate(node => node === document.activeElement), true, 'Do not drop focus on the last page.');
+    console.log('History gaps passed: immediate 80/160 and virtual jumps, refresh, and keyboard paging after busy Git.');
+  } finally {
+    await page.setViewportSize(viewport);
+  }
+}
