@@ -33,8 +33,6 @@ export interface CommitSummary {
   date: string;
   subject: string;
   parents: string[];
-  /** Paths touched by this commit, used by the IDEA-style Log path filter. */
-  paths: string[];
   refs: GitRef[];
   /** This commit is ahead of the displayed local branch's tracking ref. */
   unpushedTo?: string;

@@ -148,6 +148,9 @@ const ui = {
   historyActionsOpen: false,
   historyFiltersOpen: false,
   graphLoadingMore: false,
+  historyPageRequestId: 0,
+  historyPageBaseline: undefined,
+  historyPageError: undefined,
   historySearch: undefined,
   historySearchLoading: false,
   historySearchRequestId: 0,
@@ -451,6 +454,9 @@ function restoreRepositoryState(root, state = {}) {
   ui.graphScrollTop = Number(state.graphScrollTop) || 0;
   ui.graphViewportWidth = 0;
   ui.graphViewportHeight = 0;
+  ui.graphLoadingMore = false;
+  ui.historyPageBaseline = undefined;
+  ui.historyPageError = undefined;
   ui.historyRefLoading = false;
   ui.historySearch = undefined;
   ui.historySearchLoading = false;
@@ -507,23 +513,17 @@ function requestHistorySearch(reset = true, delay = 160) {
   }), delay);
 }
 
+let scopedHistory;
 function graphCommits() {
   if (historySearchActive()) return ui.historySearch?.key === historySearchKey() ? ui.historySearch.commits : [];
   const commits = ui.snapshot?.commits ?? [];
-  const query = ui.graphQuery.trim().toLowerCase();
-  if (!query && !ui.graphBranchFilter && !ui.graphAuthorFilter && !ui.graphPathFilter.trim() && ui.graphAgeFilter === 'all') return commits;
-  const ageDays = { all: 0, '7d': 7, '30d': 30, '90d': 90 }[ui.graphAgeFilter] || 0;
-  const after = ageDays ? Date.now() - ageDays * 24 * 60 * 60 * 1000 : 0;
-  const reachable = ui.graphBranchFilter ? reachableCommitHashes(commits, ui.graphBranchFilter) : undefined;
-  return commits.filter((commit) => {
-    const textMatches = !query || [commit.subject, commit.author, commit.hash, commit.shortHash, ...(commit.refs || []).map((ref) => ref.name)]
-      .join(' ').toLowerCase().includes(query);
-    const pathMatches = !ui.graphPathFilter.trim() || (commit.paths || []).some((path) => path.toLowerCase().includes(ui.graphPathFilter.trim().toLowerCase()));
-    const branchMatches = !ui.graphBranchFilter || reachable?.has(commit.hash);
-    const authorMatches = !ui.graphAuthorFilter || commit.author === ui.graphAuthorFilter;
-    const ageMatches = !after || new Date(commit.date).getTime() >= after;
-    return textMatches && pathMatches && branchMatches && authorMatches && ageMatches;
-  });
+  const ref = ui.graphBranchFilter;
+  if (!ref) return commits;
+  if (scopedHistory?.source === commits && scopedHistory.ref === ref) return scopedHistory.commits;
+  const reachable = reachableCommitHashes(commits, ref);
+  const scoped = commits.filter((commit) => reachable.has(commit.hash));
+  scopedHistory = { source: commits, ref, commits: scoped };
+  return scoped;
 }
 
 function reconcileHistorySelection() {
@@ -562,6 +562,9 @@ function setHistoryRef(branch) {
   ui.graphBranchFilter = branch;
   ui.graphScrollTop = 0;
   ui.historyRefLoading = true;
+  ui.graphLoadingMore = false;
+  ui.historyPageBaseline = undefined;
+  ui.historyPageError = undefined;
   clearTimeout(commitDetailTimer);
   ui.selectedCommitHash = undefined;
   ui.selectedCommitHashes.clear();
@@ -650,17 +653,19 @@ function restoreGraphScroll(scrollTop) {
   if (list) scheduleGraphWindow(list);
 }
 
-function requestMoreHistory(scrollTop) {
+function requestMoreHistory(scrollTop, explicit = false) {
   const hasMore = historySearchActive() ? ui.historySearch?.hasMore : ui.snapshot?.commitsHasMore;
-  if (!hasMore || ui.graphLoadingMore || ui.historyRefLoading || ui.historySearchLoading || ui.busy) return false;
+  if (!hasMore || ui.graphLoadingMore || ui.historyRefLoading || ui.historySearchLoading || ui.busy || (!explicit && ui.historyPageError)) return false;
   ui.graphLoadingMore = true;
+  ui.historyPageError = undefined;
   if (historySearchActive()) {
     ui.historySearchLimit += 80;
     requestHistorySearch(false, 0);
     return true;
   }
+  ui.historyPageBaseline = ui.snapshot.commits.length;
   render();
-  post('loadMoreCommits');
+  post('loadMoreCommits', { root: ui.snapshot.root, ref: ui.graphBranchFilter, requestId: ++ui.historyPageRequestId });
   return true;
 }
 
@@ -2665,7 +2670,7 @@ function renderGraph(s) {
         ${renderLogFilterBar(s, commits)}
         ${ui.selectedCommitHashes.size > 1 && !ui.commitRangeDragging ? `<div class="history-selection-bar"><span role="status">${ui.selectedCommitHashes.size} commits selected</span><button class="history-selection-action" data-action="cherry-pick-selected" title="${escapeHtml(cherryPickUnavailable() || `Apply to ${s.branch}`)}" ${cherryPickUnavailable() ? 'disabled' : ''}>Cherry-pick…</button><button class="idea-toolbar-button" data-action="close-commit" aria-label="Clear selected commits">${icon('close')}</button></div>` : ''}
         <div class="log-column-header" aria-hidden="true" style="--graph-width:${graphWidth}px"><span data-log-column="graph">${document.body.dataset.locale === 'zh' ? '分支图' : 'Graph'}</span><span data-log-column="commit">${document.body.dataset.locale === 'zh' ? '提交' : 'Commit'}</span></div>
-        <div class="graph-list ${graph.compressed ? 'graph-compressed' : ''} ${ui.graphLoadingMore ? 'is-loading' : ''}" id="kivo-graph-list" data-graph-list role="listbox" aria-multiselectable="true" aria-label="Commit history${graph.compressed ? `, compact ${laneCount}-lane topology` : ''}" aria-busy="${ui.graphLoadingMore || ui.historyRefLoading || ui.historySearchLoading}" aria-setsize="${commits.length}" style="--lane-count:${laneCount};--graph-width:${graphWidth}px;--graph-row-height:${GRAPH_ROW_HEIGHT}px">${ui.historyRefLoading || ui.historySearchLoading && !commits.length ? `<div class="inline-empty" role="status">${icon('loading', 'codicon-modifier-spin')} ${ui.historyRefLoading ? 'Loading branch history…' : 'Searching complete history…'}</div>` : commits.length ? `<div class="graph-rows" id="kivo-graph-rows"><div class="graph-virtual-spacer" id="kivo-graph-top" aria-hidden="true" style="height:${windowed.topSpacer}px"></div><div class="graph-row-window" id="kivo-graph-window" data-graph-window data-window-start="${windowed.start}" data-window-end="${windowed.end}">${visibleCommits.map((commit, index) => renderHistoryRow(commit, graph, s, windowed.start + index, focusHash)).join('')}</div><div class="graph-virtual-spacer" id="kivo-graph-bottom" aria-hidden="true" style="height:${windowed.bottomSpacer}px"></div></div>` : `<div class="inline-empty" role="status">${ui.historySearchError ? `Search failed. <button data-action="retry-history-search">Retry</button>` : historySearchActive() ? 'No matching commits in this repository' : 'No commits yet'}</div>`}${commits.length && !ui.historyRefLoading ? `<div class="graph-load-sentinel" id="kivo-history-page-end" tabindex="-1">${hasMore ? `<button type="button" id="kivo-history-page-more" data-action="load-more-commits" aria-disabled="${ui.graphLoadingMore || ui.historySearchLoading || ui.busy}">${ui.graphLoadingMore ? `${icon('loading', 'codicon-modifier-spin')} Loading older commits…` : 'Load older commits'}</button>` : '<span>End of history</span>'}</div>` : ''}</div>
+        <div class="graph-list ${graph.compressed ? 'graph-compressed' : ''} ${ui.graphLoadingMore ? 'is-loading' : ''}" id="kivo-graph-list" data-graph-list role="listbox" aria-multiselectable="true" aria-label="Commit history${graph.compressed ? `, compact ${laneCount}-lane topology` : ''}" aria-busy="${ui.graphLoadingMore || ui.historyRefLoading || ui.historySearchLoading}" aria-setsize="${commits.length}" style="--lane-count:${laneCount};--graph-width:${graphWidth}px;--graph-row-height:${GRAPH_ROW_HEIGHT}px">${ui.historyRefLoading || ui.historySearchLoading && !commits.length ? `<div class="inline-empty" role="status">${icon('loading', 'codicon-modifier-spin')} ${ui.historyRefLoading ? 'Loading branch history…' : 'Searching complete history…'}</div>` : commits.length ? `<div class="graph-rows" id="kivo-graph-rows"><div class="graph-virtual-spacer" id="kivo-graph-top" aria-hidden="true" style="height:${windowed.topSpacer}px"></div><div class="graph-row-window" id="kivo-graph-window" data-graph-window data-window-start="${windowed.start}" data-window-end="${windowed.end}">${visibleCommits.map((commit, index) => renderHistoryRow(commit, graph, s, windowed.start + index, focusHash)).join('')}</div><div class="graph-virtual-spacer" id="kivo-graph-bottom" aria-hidden="true" style="height:${windowed.bottomSpacer}px"></div></div>` : `<div class="inline-empty" role="status">${ui.historySearchError ? `Search failed. <button data-action="retry-history-search">Retry</button>` : historySearchActive() ? 'No matching commits in this repository' : 'No commits yet'}</div>`}${commits.length && !ui.historyRefLoading ? `<div class="graph-load-sentinel" id="kivo-history-page-end" tabindex="-1">${hasMore ? `<button type="button" id="kivo-history-page-more" data-action="load-more-commits" aria-disabled="${ui.graphLoadingMore || ui.historySearchLoading || ui.busy}">${ui.graphLoadingMore ? `${icon('loading', 'codicon-modifier-spin')} Loading older commits…` : ui.historyPageError ? 'Retry loading older commits' : 'Load older commits'}</button>${ui.historyPageError ? `<span role="alert" class="history-page-error" title="${escapeHtml(ui.historyPageError)}">Could not load older commits</span>` : ''}` : '<span>End of history</span>'}</div>` : ''}</div>
       </section>
       <div class="log-detail-splitter" data-log-detail-splitter role="separator" aria-label="Resize commit history and details" aria-controls="kivo-log-history kivo-log-details" aria-orientation="${detailUsesRows ? 'horizontal' : 'vertical'}" aria-valuemin="${detailMinimum}" aria-valuemax="${detailMaximum}" aria-valuenow="${detailSize}" tabindex="0" title="Drag to resize. Double-click to reset."></div>
       ${renderCommitDetails(s)}
@@ -4292,7 +4297,7 @@ function handleAction(action, origin) {
     render();
     if (ui.pullMenuOpen) requestAnimationFrame(() => app.querySelector('[data-pull-strategy]:not(:disabled)')?.focus());
   }
-  if (action === 'load-more-commits') requestMoreHistory(ui.graphScrollTop);
+  if (action === 'load-more-commits') requestMoreHistory(ui.graphScrollTop, true);
   if (action === 'retry-history-search') requestHistorySearch(true, 0);
   if (action === 'toggle-history-filters') {
     if (ui.historyFiltersOpen) closeHistoryFilters(true);
@@ -4696,6 +4701,15 @@ window.addEventListener('message', (event) => {
     render();
     return;
   }
+  if (message.type === 'historyPageError' && surface === 'history') {
+    if (message.requestId !== ui.historyPageRequestId || message.root !== ui.snapshot?.root ||
+        message.ref !== ui.graphBranchFilter || !ui.graphLoadingMore || historySearchActive()) return;
+    ui.graphLoadingMore = false;
+    ui.historyPageBaseline = undefined;
+    ui.historyPageError = message.message || 'Could not load older commits.';
+    render();
+    return;
+  }
   if (message.type === 'historySearchResults' && surface === 'history') {
     if (message.requestId !== ui.historySearchRequestId || message.root !== ui.snapshot?.root || !historySearchActive()) return;
     ui.historySearch = { key: historySearchKey(), commits: message.commits, hasMore: message.hasMore };
@@ -4810,6 +4824,7 @@ window.addEventListener('message', (event) => {
     ui.repositoryUnavailable = false;
     ui.canInitializeRepository = false;
     ui.emptyWorkspaceName = undefined;
+    const previousCommitCount = ui.snapshot?.commits.length;
     const fingerprint = JSON.stringify(message.payload);
     if (fingerprint === lastSnapshot && !ui.historyRefLoading && !ui.graphLoadingMore) return;
     if (ui.commitReviewOpen && ui.commitReview && commitReviewScope(message.payload, ui.commitReview.paths) !== ui.commitReview.scope) {
@@ -4870,7 +4885,11 @@ window.addEventListener('message', (event) => {
       });
     }
     else if (ui.recentSelectedHash && !recentCommits(message.payload).some((commit) => commit.hash === ui.recentSelectedHash)) clearRecentCommitPreview();
-    ui.graphLoadingMore = false;
+    if (ui.historyPageBaseline === undefined || message.payload.commits.length > ui.historyPageBaseline || !message.payload.commitsHasMore) {
+      ui.graphLoadingMore = false;
+      ui.historyPageBaseline = undefined;
+    }
+    if (!message.payload.commitsHasMore || message.payload.commits.length > (previousCommitCount || 0)) ui.historyPageError = undefined;
     ui.historyRefLoading = false;
     if (surface === 'history' && historySearchActive() && ui.historySearch?.key !== historySearchKey()) requestHistorySearch(true, 0);
     if (ui.selectedCommitHash && !message.payload.commits.some((commit) => commit.hash === ui.selectedCommitHash) &&
@@ -4920,6 +4939,8 @@ window.addEventListener('message', (event) => {
     ui.canInitializeRepository = ui.repositoryUnavailable && message.canInitialize === true;
     ui.emptyWorkspaceName = typeof message.workspaceName === 'string' ? message.workspaceName : undefined;
     ui.graphLoadingMore = false;
+    ui.historyPageBaseline = undefined;
+    ui.historyPageError = undefined;
     lastSnapshot = '';
     render();
   }

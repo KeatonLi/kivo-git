@@ -557,6 +557,34 @@ describe('GitClient integration', { timeout: 15_000 }, () => {
     expect((await client.searchCommits({ query: 'recent' }, 12)).commits).toHaveLength(8);
   });
 
+  it('loads beyond 720 commits when older commits changed tens of thousands of files', async () => {
+    const root = await createRepository();
+    const args = ['fast-import', '--quiet'];
+    const pending = execFileAsync('git', args, { cwd: root });
+    const entries = Array.from({ length: 42000 }, (_, index) =>
+      `M 100644 :1 generated/${String(index).padStart(6, '0')}-${'a'.repeat(210)}`);
+    const commits = Array.from({ length: 800 }, (_, index) => [
+      'commit refs/heads/bulk-history',
+      `committer History Test <history@example.test> ${1_700_000_000 + index} +0000`,
+      'data 11', 'history row',
+      ...(index === 0 ? entries : index === 1 ? ['deleteall'] : []),
+      ''
+    ].join('\n') + '\n');
+    pending.child.stdin!.end(['blob\nmark :1\ndata 1\nx\n', ...commits, 'done\n'].join(''));
+    await pending;
+    const client = new GitClient(root);
+    const first = await client.snapshot(720, 'bulk-history');
+    expect(first.commits).toHaveLength(720);
+    expect(first.commitsHasMore).toBe(true);
+    const last = await client.snapshot(800, 'bulk-history');
+    expect(last.commits).toHaveLength(800);
+    expect(last.commitsHasMore).toBe(false);
+    expect(last.commits.slice(0, 720).map(c => c.hash)).toEqual(first.commits.map(c => c.hash));
+    const oldest = await client.searchCommits({ ref: 'bulk-history', path: '000001-aaaa' }, 80);
+    expect(oldest.commits.length).toBeGreaterThan(0);
+    expect(oldest.commits.at(-1)?.hash).toBe(last.commits.at(-1)?.hash);
+  }, 60_000);
+
   it('preserves leading whitespace and spaces in committed file paths', async () => {
     const root = await createRepository();
     const filename = ' leading and internal spaces.txt';
@@ -564,8 +592,9 @@ describe('GitClient integration', { timeout: 15_000 }, () => {
     await git(root, ['add', '--', filename]);
     await git(root, ['commit', '-m', 'unusual path']);
     const client = new GitClient(root);
-    expect((await client.snapshot()).commits[0]?.paths).toContain(filename);
-    expect((await client.searchCommits({ path: 'leading and internal' })).commits[0]?.paths).toContain(filename);
+    const head = await git(root, ['rev-parse', 'HEAD']);
+    expect((await client.commitDetails(head)).files.map(file => file.path)).toContain(filename);
+    expect((await client.searchCommits({ path: 'leading and internal' })).commits[0]?.hash).toBe(head);
   });
 
   it.skipIf(process.platform === 'win32')('preserves leading and trailing whitespace in committed file paths', async () => {
@@ -575,8 +604,9 @@ describe('GitClient integration', { timeout: 15_000 }, () => {
     await git(root, ['add', '--', filename]);
     await git(root, ['commit', '-m', 'unusual path']);
     const client = new GitClient(root);
-    expect((await client.snapshot()).commits[0]?.paths).toContain(filename);
-    expect((await client.searchCommits({ path: 'leading and trailing' })).commits[0]?.paths).toContain(filename);
+    const head = await git(root, ['rev-parse', 'HEAD']);
+    expect((await client.commitDetails(head)).files.map(file => file.path)).toContain(filename);
+    expect((await client.searchCommits({ path: 'leading and trailing' })).commits[0]?.hash).toBe(head);
   });
 
   it('attributes a line to its commit and identifies worktree-only edits', async () => {
@@ -946,7 +976,6 @@ describe('GitClient integration', { timeout: 15_000 }, () => {
 
     const feature = snapshot.commits.find((commit) => commit.subject === 'feature line');
     expect(feature?.refs).toEqual(expect.arrayContaining([expect.objectContaining({ name: 'feature/graph', kind: 'local' })]));
-    expect(feature?.paths).toContain('feature.txt');
     expect(snapshot.tags).toEqual(expect.arrayContaining([expect.objectContaining({ name: 'v1.0.0', kind: 'tag' })]));
     const details = await client.commitDetails(feature!.hash);
     expect(details.files).toEqual(expect.arrayContaining([expect.objectContaining({ path: 'feature.txt', status: 'A' })]));

@@ -95,6 +95,31 @@ export async function verifyHistoryGap(page, openSurface) {
     await load(800, false);
     await page.locator('#kivo-history-page-end').getByText('End of history').waitFor();
     assert.equal(await page.locator('#kivo-history-page-end').evaluate(node => node === document.activeElement), true, 'Do not drop focus on the last page.');
+    await jump(0, true);
+    const priorRequests = await page.evaluate(() => window.__vscodeMessages.filter(m => m.type === 'loadMoreCommits').length);
+    await load(720);
+    // Focusing the footer can also trigger the automatic bottom request.
+    await more.press('Enter');
+    await page.waitForFunction(n => window.__vscodeMessages.filter(m => m.type === 'loadMoreCommits').length > n, priorRequests);
+    const request = await page.evaluate(() => window.__vscodeMessages.filter(m => m.type === 'loadMoreCommits').at(-1));
+    assert.equal(request.ref, branch);
+    await page.evaluate(request => {
+      emit({ type: 'historyPageError', root: request.root, ref: request.ref, requestId: request.requestId - 1, message: 'Stale error' });
+      // A status refresh with the same 720 commits must not clear the paging state.
+      fixture.repositoryName = 'Refreshed status while paging';
+      emit({ type: 'snapshot', payload: fixture });
+    }, request);
+    assert.equal(await more.getAttribute('aria-disabled'), 'true');
+    await page.evaluate(request => emit({ type: 'historyPageError', root: request.root, ref: request.ref,
+      requestId: request.requestId, message: 'Git could not read the next page' }), request);
+    await page.getByText('Could not load older commits', { exact: true }).waitFor();
+    assert.match(await page.locator('.log-result-count').textContent(), /720 of 720 loaded/);
+    await page.getByRole('button', { name: 'Retry loading older commits' }).click();
+    await page.waitForFunction(id => window.__vscodeMessages.some(m => m.type === 'loadMoreCommits' && m.requestId > id), request.requestId);
+    await load(800, false);
+    await page.getByText('End of history', { exact: true }).waitFor();
+    assert.equal(await list.getAttribute('aria-setsize'), '800');
+    assert.equal(await page.getByText('Could not load older commits', { exact: true }).count(), 0);
     console.log('History gaps passed: immediate 80/160 and virtual jumps, refresh, and keyboard paging after busy Git.');
   } finally {
     await page.setViewportSize(viewport);

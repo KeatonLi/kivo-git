@@ -82,7 +82,7 @@ describe('webview surface composition', () => {
     expect(css).toContain('body.log-detail-resizing');
     expect(css).toContain('body.commit-detail-resizing');
     expect(css).toContain('body.commit-panel-resizing');
-    expect(main).toContain("post('loadMoreCommits')");
+    expect(main).toContain("post('loadMoreCommits',");
     expect(main).toContain('class="commit-files file-tree"');
     expect(main).toContain("const target = document.createElement('main');");
     expect(main).toContain("target.id = 'app';");

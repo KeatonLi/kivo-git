@@ -230,7 +230,9 @@ button:disabled { cursor: default !important; }
 .load-more.working { color: var(--muted); opacity: .82; }
 .load-more small { color: var(--muted); font-size: 9px; }
 .graph-load-sentinel { flex: 0 0 24px; height: 24px; display: flex; align-items: center; justify-content: center; gap: 6px; overflow: hidden; white-space: nowrap; color: var(--muted); font-size: 10px; }
-.graph-load-sentinel button { border-radius: 3px; padding: 2px 8px; color: var(--vscode-textLink-foreground, var(--accent)); font-size: inherit; cursor: pointer; }
+.graph-load-sentinel button { background: transparent; border: 1px solid transparent; border-radius: 3px; padding: 2px 8px; color: var(--vscode-textLink-foreground, var(--accent)); font-size: inherit; cursor: pointer; }
+.graph-load-sentinel button:hover:not([aria-disabled="true"]) { background: var(--vscode-list-hoverBackground, var(--surface-soft)); }
+.graph-load-sentinel .history-page-error { overflow: hidden; text-overflow: ellipsis; color: var(--vscode-errorForeground, var(--muted)); }
 .graph-load-sentinel button:focus-visible { outline: 1px solid var(--vscode-focusBorder, var(--accent)); outline-offset: -1px; }
 .graph-load-sentinel button[aria-disabled="true"] { color: var(--muted); cursor: default; }
 .commit-detail { flex: 0 0 auto; max-height: 43%; overflow: auto; padding: 10px 11px 12px; border-top: 1px solid var(--vscode-panel-border); background: color-mix(in srgb, var(--surface-base) 94%, var(--accent) 6%); animation: detail-in 190ms var(--ease); }

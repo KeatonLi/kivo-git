@@ -78,6 +78,26 @@ describe('repository workflow message routing', () => {
     expect(provider.showLog).toHaveBeenCalledOnce();
     expect(provider.refresh).toHaveBeenCalledWith(true);
   });
+  it('reports a failed history page without discarding existing commits, and retries only that page', async () => {
+    const { provider, root, post } = harness();
+    provider.historyRef = 'topic';
+    provider.commitLimit = 720;
+    provider.lastSnapshot = { root, branch: 'topic', commits: [{ hash: 'visible' }] };
+    provider.refresh = vi.fn().mockResolvedValue(undefined);
+    const request = { type: 'loadMoreCommits', root, ref: 'topic', requestId: 1 };
+    await provider.handle('history', request);
+    await provider.handle('history', request);
+    expect(provider.refresh).toHaveBeenCalledOnce();
+    expect(provider.commitLimit).toBe(800);
+    await provider.reportSnapshotError(new Error('Git stopped'));
+    expect(post).toHaveBeenLastCalledWith('history', { type: 'historyPageError', root, ref: 'topic', requestId: 1, message: 'Git stopped' });
+    expect(provider.lastSnapshot.commits).toEqual([{ hash: 'visible' }]);
+    expect(provider.commitLimit).toBe(720);
+    await provider.handle('history', { ...request, requestId: 2 });
+    expect(provider.commitLimit).toBe(800);
+    expect(provider.refresh).toHaveBeenCalledTimes(2);
+  });
+
   it('returns workflow results with the exact host repository identity', async () => {
     const { provider, root, post, stashes } = harness();
     await provider.handle('changes', { type: 'workflowRequest', kind: 'stashes', root, requestId: 1 });

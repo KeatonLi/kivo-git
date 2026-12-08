@@ -26,8 +26,9 @@ type WebviewMessage = WorktreeReviewMessage
   | { type: 'openConflict' | 'resolveConflict'; root: string; path: string }
   | { type: 'continueOperation' | 'abortOperation' | 'skipOperation'; root: string; token: string }
   | { type: 'ready'; historyRef?: string }
-  | { type: 'refresh' | 'fetch' | 'push' | 'loadMoreCommits' | 'showLog' | 'showChanges' | 'openSettings' }
+  | { type: 'refresh' | 'fetch' | 'push' | 'showLog' | 'showChanges' | 'openSettings' }
   | { type: 'openFolder' | 'cloneRepository' | 'initializeRepository' }
+  | { type: 'loadMoreCommits'; root: string; ref: string; requestId: number }
   | { type: 'setHistoryRef'; branch: string }
   | { type: 'searchHistory'; requestId: number; filters: { query?: string; author?: string; age?: string; path?: string; ref?: string }; limit: number }
   | { type: 'pull'; root: string; branch: string; strategy: PullStrategy }
@@ -118,6 +119,7 @@ export class IdeaGitViewProvider implements vscode.WebviewViewProvider, vscode.T
   private syncGeneration = 0;
   private commitLimit = HISTORY_PAGE_SIZE;
   private historyRef?: string;
+  private historyPage?: { root: string; ref: string; requestId: number; previousLimit: number };
   private lastSnapshot?: RepositorySnapshot;
   private pendingHistoryPathFilter?: string;
   private pendingHistoryBranchFilter?: string;
@@ -128,6 +130,7 @@ export class IdeaGitViewProvider implements vscode.WebviewViewProvider, vscode.T
   private readonly coordinator = new SnapshotCoordinator(
     () => this.getClient().then((client) => client.snapshot(this.commitLimit, this.historyRef)),
     async (snapshot) => {
+      this.historyPage = undefined;
       this.lastSnapshot = snapshot;
       this.updateViewTitles(snapshot);
       await this.postSnapshotToReadyViews(snapshot);
@@ -135,7 +138,7 @@ export class IdeaGitViewProvider implements vscode.WebviewViewProvider, vscode.T
       await this.deliverPendingNavigation('history');
       if (this.hasVisibleView() && vscode.workspace.getConfiguration('ideaGit').get<boolean>('autoFetch', true)) void this.autoFetchIfDue();
     },
-    (error) => { void this.showEmpty(error); }
+    (error) => { void this.reportSnapshotError(error); }
   );
   private readonly emitter = new vscode.EventEmitter<vscode.Uri>();
   readonly onDidChange = this.emitter.event;
@@ -265,6 +268,7 @@ export class IdeaGitViewProvider implements vscode.WebviewViewProvider, vscode.T
   async showFileHistory(uri?: vscode.Uri): Promise<void> {
     try {
       const filePath = await this.workspaceRelativePath(uri);
+      this.historyPage = undefined;
       this.historyRef = undefined;
       this.pendingHistoryBranchFilter = undefined;
       this.pendingHistoryPathFilter = filePath;
@@ -279,6 +283,7 @@ export class IdeaGitViewProvider implements vscode.WebviewViewProvider, vscode.T
     try {
       if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(hash)) throw new Error('The Blame commit hash is invalid.');
       if (uri) await this.workspaceRelativePath(uri);
+      this.historyPage = undefined;
       this.historyRef = undefined;
       this.commitLimit = HISTORY_PAGE_SIZE;
       this.lastSnapshot = undefined;
@@ -358,6 +363,18 @@ export class IdeaGitViewProvider implements vscode.WebviewViewProvider, vscode.T
       this.pendingChangesReveal = undefined;
       await this.postToView(surface, { type: 'revealFile', path: filePath });
     }
+  }
+
+  private async reportSnapshotError(error: unknown): Promise<void> {
+    const page = this.historyPage;
+    this.historyPage = undefined;
+    if (page && page.root === this.selectedWorkspace()?.uri.fsPath && page.ref === (this.historyRef || '')) {
+      this.commitLimit = page.previousLimit;
+      await this.postToView('history', { type: 'historyPageError', root: page.root, ref: page.ref,
+        requestId: page.requestId, message: this.errorText(error) });
+      return;
+    }
+    await this.showEmpty(error);
   }
 
   private async showEmpty(error: unknown): Promise<void> {
@@ -560,6 +577,7 @@ export class IdeaGitViewProvider implements vscode.WebviewViewProvider, vscode.T
     this.syncError = undefined;
     this.syncGeneration += 1;
     this.commitLimit = HISTORY_PAGE_SIZE;
+    this.historyPage = undefined;
     this.historyRef = undefined;
     this.pendingHistoryPathFilter = undefined;
     this.pendingHistoryBranchFilter = undefined;
@@ -773,10 +791,19 @@ export class IdeaGitViewProvider implements vscode.WebviewViewProvider, vscode.T
           return;
         }
         case 'loadMoreCommits':
+          if (!Number.isSafeInteger(message.requestId) || message.requestId < 1) return;
+          if (message.root !== client.workspaceRoot || message.ref !== (this.historyRef || '')) {
+            await this.postToView(surface, { type: 'historyPageError', root: message.root, ref: message.ref,
+              requestId: message.requestId, message: 'The repository or branch changed. Refresh History before retrying.' });
+            return;
+          }
+          if (this.historyPage) return;
+          this.historyPage = { root: message.root, ref: message.ref, requestId: message.requestId, previousLimit: this.commitLimit };
           this.commitLimit += HISTORY_PAGE_SIZE;
           await this.refresh(true);
           return;
         case 'setHistoryRef':
+          this.historyPage = undefined;
           this.historyRef = message.branch || undefined;
           this.commitLimit = HISTORY_PAGE_SIZE;
           // A different ref can produce byte-identical commits; still acknowledge the selection.
@@ -896,6 +923,7 @@ export class IdeaGitViewProvider implements vscode.WebviewViewProvider, vscode.T
           return;
         case 'showFileHistory':
           this.workspaceFileUri(message.path);
+          this.historyPage = undefined;
           this.historyRef = undefined;
           this.pendingHistoryBranchFilter = undefined;
           this.pendingHistoryPathFilter = message.path;
@@ -908,6 +936,7 @@ export class IdeaGitViewProvider implements vscode.WebviewViewProvider, vscode.T
             throw new Error('The selected branch or tag no longer exists. Refresh and try again.');
           }
           this.pendingHistoryPathFilter = undefined;
+          this.historyPage = undefined;
           this.historyRef = message.branch;
           this.commitLimit = HISTORY_PAGE_SIZE;
           this.pendingHistoryBranchFilter = message.branch;
@@ -1140,6 +1169,12 @@ export class IdeaGitViewProvider implements vscode.WebviewViewProvider, vscode.T
       }
     } catch (error) {
       const detail = this.errorText(error);
+      if (message.type === 'loadMoreCommits') {
+        if (this.historyPage?.requestId === message.requestId) await this.reportSnapshotError(error);
+        else await this.postToView(surface, { type: 'historyPageError', root: message.root, ref: message.ref,
+          requestId: message.requestId, message: detail });
+        return;
+      }
       if (message.type === 'captureCommitReview') {
         await this.postToView(surface, { type: 'commitReviewCaptured', root: message.root, requestId: message.requestId, error: detail });
         return;
@@ -1259,6 +1294,7 @@ export class IdeaGitViewProvider implements vscode.WebviewViewProvider, vscode.T
 
   private async retargetHistoryRef(previous: string, next: string): Promise<void> {
     if (this.historyRef !== previous) return;
+    this.historyPage = undefined;
     this.historyRef = next || undefined;
     this.commitLimit = HISTORY_PAGE_SIZE;
     this.coordinator.reset();
