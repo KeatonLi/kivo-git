@@ -229,7 +229,10 @@ button:disabled { cursor: default !important; }
 .load-more:active:not(:disabled) { transform: scale(.97); }
 .load-more.working { color: var(--muted); opacity: .82; }
 .load-more small { color: var(--muted); font-size: 9px; }
-.graph-load-sentinel { flex: 0 0 24px; height: 24px; display: flex; align-items: center; justify-content: center; gap: 6px; overflow: hidden; white-space: nowrap; color: var(--muted); font-size: 10px; pointer-events: none; }
+.graph-load-sentinel { flex: 0 0 24px; height: 24px; display: flex; align-items: center; justify-content: center; gap: 6px; overflow: hidden; white-space: nowrap; color: var(--muted); font-size: 10px; }
+.graph-load-sentinel button { border-radius: 3px; padding: 2px 8px; color: var(--vscode-textLink-foreground, var(--accent)); font-size: inherit; cursor: pointer; }
+.graph-load-sentinel button:focus-visible { outline: 1px solid var(--vscode-focusBorder, var(--accent)); outline-offset: -1px; }
+.graph-load-sentinel button[aria-disabled="true"] { color: var(--muted); cursor: default; }
 .commit-detail { flex: 0 0 auto; max-height: 43%; overflow: auto; padding: 10px 11px 12px; border-top: 1px solid var(--vscode-panel-border); background: color-mix(in srgb, var(--surface-base) 94%, var(--accent) 6%); animation: detail-in 190ms var(--ease); }
 .commit-detail-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
 .commit-detail-head > div { min-width: 0; display: flex; flex-direction: column; gap: 3px; }
@@ -774,11 +777,13 @@ body[data-surface="history"] .content { min-width: 0; background: var(--vscode-p
 .parity-mode .graph-view { min-width: 0; background: var(--vscode-panel-background, var(--surface-base)); }
 .parity-mode .log-workspace {
   --idea-row: 30px;
+  --log-detail-grip: 12px;
+  --log-detail-width-cap: 38%;
   font-family: var(--kivo-list-font-family);
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: minmax(156px, min(var(--log-branch-width, 216px), 36%)) 6px minmax(430px, 1fr) 6px minmax(220px, min(var(--log-detail-width, 306px), 38%));
+  grid-template-columns: minmax(156px, min(var(--log-branch-width, 216px), 36%)) 6px minmax(430px, 1fr) var(--log-detail-grip) minmax(220px, min(var(--log-detail-width, 306px), var(--log-detail-width-cap)));
   grid-template-rows: auto minmax(0, 1fr);
   grid-template-areas:
     'actions  actions         actions actions         actions'
@@ -1029,7 +1034,11 @@ body[data-surface="history"] .content { min-width: 0; background: var(--vscode-p
 .parity-mode .commit-body { font-size: 11px; line-height: 1.55; }
 .parity-mode .log-splitter { grid-area: branch-splitter; display: block; }
 .parity-mode .log-history-pane { grid-area: history; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
-.parity-mode .log-detail-splitter { grid-area: detail-splitter; }
+.parity-mode .log-detail-splitter { grid-area: detail-splitter; min-width: var(--log-detail-grip); }
+.parity-mode .log-detail-splitter::after,
+.parity-mode .log-detail-splitter:hover::after,
+.parity-mode .log-detail-splitter:focus-visible::after,
+.parity-mode.log-detail-resizing .log-detail-splitter::after { left: 50%; transform: translateX(-50%); }
 .parity-mode .log-filter-bar {
   container: history-toolbar / inline-size;
   flex: 0 0 auto;
@@ -1322,33 +1331,33 @@ body[data-surface="history"] .content { min-width: 0; background: var(--vscode-p
 .parity-mode .commit-detail-empty { align-items: stretch; justify-content: flex-start; text-align: left; }
 
 @media (max-width: 1180px) {
-  .parity-mode .log-workspace { grid-template-columns: minmax(156px, min(var(--log-branch-width, 216px), 36%)) 6px minmax(0, 1fr) 6px minmax(220px, min(var(--log-detail-width, 282px), 34%)); }
+  .parity-mode .log-workspace { --log-detail-width-cap: 34%; grid-template-columns: minmax(156px, min(var(--log-branch-width, 216px), 36%)) 6px minmax(0, 1fr) var(--log-detail-grip) minmax(220px, min(var(--log-detail-width, 282px), var(--log-detail-width-cap))); }
   .parity-mode .log-column-header,
   .parity-mode .graph-row { grid-template-columns: 80px var(--graph-width) minmax(0, 1fr) 152px; }
 }
 @media (min-width: 861px) and (max-width: 1040px) {
   /* The legacy breakpoint changes the splitter direction before the parity layout stacks. */
   .parity-mode .log-detail-splitter { min-height: 0; cursor: col-resize; }
-  .parity-mode .log-detail-splitter::after { inset: 0 auto 0 2px; width: 1px; height: auto; }
+  .parity-mode .log-detail-splitter::after { inset: 0 auto 0 50%; width: 1px; height: auto; }
   .parity-mode .log-detail-splitter:hover::after,
   .parity-mode .log-detail-splitter:focus-visible::after,
-  .parity-mode.log-detail-resizing .log-detail-splitter::after { inset: 0 auto 0 1px; width: 3px; height: auto; }
+  .parity-mode.log-detail-resizing .log-detail-splitter::after { inset: 0 auto 0 50%; width: 3px; height: auto; }
 }
 @media (max-width: 860px) {
   .parity-mode .log-workspace {
     grid-template-columns: minmax(148px, min(var(--log-branch-width, 216px), 42%)) 6px minmax(0, 1fr);
-    grid-template-rows: auto minmax(132px, 1fr) 6px minmax(112px, var(--log-detail-height, 190px));
+    grid-template-rows: auto minmax(132px, 1fr) var(--log-detail-grip) minmax(112px, var(--log-detail-height, 190px));
     grid-template-areas:
       'actions  actions         actions'
       'branches branch-splitter history'
       'branches branch-splitter detail-splitter'
       'branches branch-splitter details';
   }
-  .parity-mode .log-detail-splitter { min-width: 0; min-height: 6px; cursor: row-resize; }
-  .parity-mode .log-detail-splitter::after { inset: 2px 0 auto; width: auto; height: 1px; }
+  .parity-mode .log-detail-splitter { min-width: 0; min-height: var(--log-detail-grip); cursor: row-resize; }
+  .parity-mode .log-detail-splitter::after { inset: 50% 0 auto; transform: translateY(-50%); width: auto; height: 1px; }
   .parity-mode .log-detail-splitter:hover::after,
   .parity-mode .log-detail-splitter:focus-visible::after,
-  .parity-mode.log-detail-resizing .log-detail-splitter::after { inset: 1px 0 auto; width: auto; height: 3px; }
+  .parity-mode.log-detail-resizing .log-detail-splitter::after { inset: 50% 0 auto; width: auto; height: 3px; }
 }
 @media (max-width: 620px) {
   .parity-mode .log-workspace {
@@ -1999,7 +2008,7 @@ body.commit-zone-resizing, body.commit-zone-resizing * { cursor: row-resize !imp
 .graph-node-svg { position:absolute; top:50%; left:0; width:100%; height:var(--graph-row-height); transform:translateY(-50%); overflow:visible; }
 .parity-mode .log-workspace { --history-divider:color-mix(in srgb,var(--vscode-panel-border,var(--border-subtle)) 70%,transparent); }
 .parity-mode .log-workspace :is(.log-column-header,.commit-detail-toolbar) { border-color:var(--history-divider); }
-.parity-mode .log-workspace :is(.log-splitter,.log-detail-splitter):not(:hover):not(:focus-visible)::after { background:var(--history-divider); }
+.parity-mode:not(.log-resizing):not(.log-detail-resizing) .log-workspace :is(.log-splitter,.log-detail-splitter):not(:hover):not(:focus-visible)::after { background:var(--history-divider); }
 .parity-mode .log-history-pane .log-column-header [data-log-column=commit] { padding-inline-start:8px; }
 @media(forced-colors:active){.parity-mode .log-history-pane .graph-edge{stroke:CanvasText;opacity:1}.graph-row.selected{outline:1px solid Highlight;outline-offset:-1px}}
 

@@ -114,7 +114,8 @@ describe('webview surface composition', () => {
     expect(main).toContain('class="context-menu file-context-menu"');
     expect(main).toContain('class="context-menu branch-context-menu"');
     expect(main).toContain('class="context-menu commit-context-menu"');
-    expect(main).toContain('class="graph-load-sentinel" role="status"');
+    expect(main).toContain('class="graph-load-sentinel" id="kivo-history-page-end" tabindex="-1"');
+    expect(main).toContain('id="kivo-history-page-more" data-action="load-more-commits" aria-disabled=');
     expect(css).toContain('--idea-hover:');
     expect(css).toContain('--idea-selection:');
     expect(css).toContain('.parity-mode .graph-row:hover:not(.selected)');

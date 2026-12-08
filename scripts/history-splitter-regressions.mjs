@@ -1,0 +1,70 @@
+import assert from 'node:assert/strict';
+
+export async function verifyHistorySplitters(page, openHistory) {
+  const details = page.locator('#kivo-log-details');
+  const outer = page.locator('[data-log-detail-splitter]');
+  const inner = page.locator('[data-commit-detail-splitter]');
+  const metadata = page.locator('.commit-metadata');
+  const close = (got, want, message) => assert.ok(Math.abs(got - want) <= .6, `${message}: expected ${want}, got ${got}`);
+
+  for (const { width, height, axis } of [
+    { width: 1504, height: 575, axis: 'x' },
+    { width: 1000, height: 575, axis: 'x' },
+    { width: 760, height: 640, axis: 'y' }
+  ]) {
+    await page.setViewportSize({ width, height });
+    await openHistory('surface=history');
+    await outer.waitFor();
+    const key = axis === 'x' ? 'width' : 'height';
+    let rect = await outer.boundingBox();
+    assert.ok(rect[key] >= 12, 'The outer History detail grip is easy to catch.');
+    const measure = async () => (await details.boundingBox())[key];
+    const initial = await measure();
+    const x = rect.x + (axis === 'x' ? 1 : rect.width / 2);
+    const y = rect.y + (axis === 'y' ? 1 : rect.height / 2);
+    const move = delta => page.mouse.move(x - (axis === 'x' ? delta : 0), y - (axis === 'y' ? delta : 0));
+    await move(0);
+    await page.mouse.down();
+    close(await measure(), initial, 'Taking an outer grip at its leading edge does not jump');
+    await move(1);
+    close(await measure(), initial + 1, 'Outer pane follows a one-pixel movement');
+    await page.keyboard.press('Escape');
+    await page.mouse.up();
+    close(await measure(), initial, 'Escape restores the outer pane');
+    assert.equal(await page.locator('body.log-detail-resizing').count(), 0);
+    await outer.focus();
+    await page.keyboard.press('End');
+    const limit = await measure();
+    close(Number(await outer.getAttribute('aria-valuemax')), limit, 'The effective layout and keyboard limit agree');
+    rect = await outer.boundingBox();
+    const gx = rect.x + rect.width / 2, gy = rect.y + rect.height / 2;
+    const atLimit = delta => page.mouse.move(gx - (axis === 'x' ? delta : 0), gy - (axis === 'y' ? delta : 0));
+    await atLimit(0);
+    await page.mouse.down();
+    await atLimit(65);
+    close(await measure(), limit, 'Outer pane respects its maximum');
+    await atLimit(64);
+    close(await measure(), limit - 1, 'Outer pane responds immediately when reversing at the limit');
+    await page.mouse.up();
+    close(await measure(), limit - 1, 'Release preserves the displayed width or height');
+  }
+
+  await page.setViewportSize({ width: 1504, height: 575 });
+  await openHistory('surface=history');
+  await inner.waitFor();
+  await inner.focus();
+  await page.keyboard.press('End');
+  const before = (await metadata.boundingBox()).height;
+  const rect = await inner.boundingBox();
+  const x = rect.x + rect.width / 2, y = rect.y + rect.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x, y + 65);
+  close((await metadata.boundingBox()).height, before, 'Inner metadata respects its maximum');
+  await page.mouse.move(x, y + 64);
+  close((await metadata.boundingBox()).height, before - 1, 'Inner divider reverses without a dead zone');
+  await page.keyboard.press('Escape');
+  await page.mouse.up();
+  close((await metadata.boundingBox()).height, before, 'Cancellation restores the inner height');
+  console.log('History splitters passed: desktop and stacked layouts, no snap, no reversal dead zone.');
+}
