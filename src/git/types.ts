@@ -55,6 +55,7 @@ export type GitRefKind = 'local' | 'remote' | 'tag';
 
 export interface GitRef {
   name: string;
+  oid?: string;
   kind: GitRefKind;
   current?: boolean;
 }

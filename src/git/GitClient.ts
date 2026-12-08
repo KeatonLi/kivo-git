@@ -186,8 +186,11 @@ export class GitClient {
 
   private async getTags(): Promise<GitRef[]> {
     try {
-      const output = await this.run(['for-each-ref', '--format=%(refname:short)', 'refs/tags']);
-      return output.split('\n').filter(Boolean).map((name) => ({ name, kind: 'tag' as const }));
+      const output = await this.run(['for-each-ref', '--format=%(refname:short)%09%(objectname)', 'refs/tags']);
+      return output.split('\n').filter(Boolean).map((line) => {
+        const [name = '', oid] = line.split('\t');
+        return { name, oid, kind: 'tag' as const };
+      });
     } catch {
       return [];
     }
