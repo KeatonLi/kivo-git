@@ -64,5 +64,53 @@ exports.run = async function run() {
     // VS Code's Git extension can still have a status subprocess in this folder.
     await fs.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
+  await verifyNativeDiffPreview();
   console.log('Kivo Git Extension Host smoke tests passed.');
 };
+
+
+async function verifyNativeDiffPreview() {
+  // This verifies the actual VS Code tab behavior behind the History preview
+  // options. The Webview suite separately drives the clicks and keystrokes.
+  const root = await fs.mkdtemp(path.join(vscode.workspace.workspaceFolders[0].uri.fsPath, 'history-preview-'));
+  const open = async (name, preview) => {
+    const before = path.join(root, name + '-before.txt');
+    const after = path.join(root, name + '-after.txt');
+    await Promise.all([fs.writeFile(before, 'before\n'), fs.writeFile(after, 'after\n')]);
+    await vscode.commands.executeCommand('vscode.diff', vscode.Uri.file(before), vscode.Uri.file(after), name, {
+      preview, preserveFocus: preview
+    });
+  };
+  const tabs = () => vscode.window.tabGroups.all.flatMap(group => group.tabs)
+    .filter(tab => tab.input instanceof vscode.TabInputTextDiff &&
+      path.dirname(tab.input.modified.fsPath) === root)
+    .map(tab => ({ name: path.basename(tab.input.modified.fsPath), preview: tab.isPreview }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+  const waitForTabs = async (expected, message) => {
+    const deadline = Date.now() + 4000;
+    while (Date.now() < deadline && JSON.stringify(tabs()) !== JSON.stringify(expected)) {
+      await new Promise(resolve => setTimeout(resolve, 40));
+    }
+    assert.deepEqual(tabs(), expected, message);
+  };
+
+  try {
+    const configuration = vscode.workspace.getConfiguration('workbench.editor');
+    await configuration.update('enablePreview', true, vscode.ConfigurationTarget.Global);
+    await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+    await open('file-01', true);
+    await waitForTabs([{ name: 'file-01-after.txt', preview: true }], 'Native Diff should open as a preview.');
+    await open('file-01', false);
+    await waitForTabs([{ name: 'file-01-after.txt', preview: false }], 'Explicit pin must promote the preview, not create a duplicate.');
+    for (const number of ['02', '03', '04']) {
+      await open('file-' + number, true);
+      await waitForTabs([
+        { name: 'file-01-after.txt', preview: false },
+        { name: 'file-' + number + '-after.txt', preview: true }
+      ], 'Only the unpinned native Diff may be replaced.');
+    }
+  } finally {
+    await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+    await fs.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+}
