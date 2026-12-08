@@ -32,6 +32,7 @@ type WebviewMessage = WorktreeReviewMessage
   | { type: 'searchHistory'; requestId: number; filters: { query?: string; author?: string; age?: string; path?: string; ref?: string }; limit: number }
   | { type: 'pull'; root: string; branch: string; strategy: PullStrategy }
   | { type: 'respondPushReview'; id: number; root: string; choice: 'push' | 'cancel' | 'fetch' }
+  | { type: 'pushReviewPage'; id: number; root: string; offset: number }
   | { type: 'pushCommitDetails'; id: number; root: string; hash: string; requestId: number }
   | { type: 'openPushCommitDiff'; id: number; root: string; hash: string; path: string }
   | { type: 'commitDetails'; hash: string }
@@ -110,6 +111,7 @@ export class IdeaGitViewProvider implements vscode.WebviewViewProvider, vscode.T
   private readonly worktreeReview: WorktreeReviewController;
   private readonly workflowSessions = new Map<KivoSurface, { root: string; id: number; files: WorkflowFile[]; cherryPick?: CherryPickPreview }>();
   private pushPreviewRequestId = 0;
+  private readonly pendingPushPages = new WeakSet<PendingPushReview>();
   private lastFetchAttemptAt = 0;
   private lastFetchedAt?: number;
   private syncError?: string;
@@ -781,6 +783,28 @@ export class IdeaGitViewProvider implements vscode.WebviewViewProvider, vscode.T
           this.coordinator.reset();
           await this.refresh(true);
           return;
+        case 'pushReviewPage': {
+          const review = this.pushReview.current;
+          const { id, root, offset } = message;
+          if (!review || review.id !== id || review.surface !== surface || review.root !== root ||
+              client.workspaceRoot !== root || this.selectedWorkspace()?.uri.fsPath !== root ||
+              !Number.isSafeInteger(offset) || offset !== review.preview.commits.length || offset >= review.preview.ahead ||
+              this.pendingPushPages.has(review)) return;
+          this.pendingPushPages.add(review);
+          const send = async (result: { commits?: PendingPushReview['preview']['commits']; error?: string }) => {
+            if (this.pushReview.current !== review || this.selectedWorkspace()?.uri.fsPath !== root) return;
+            if (result.commits) review.preview.commits.push(...result.commits);
+            await this.postToView(surface, { type: 'pushReviewPage', id, root, offset, ...result });
+          };
+          try {
+            await send({ commits: await client.pushReviewPage(review.preview, offset) });
+          } catch (error) {
+            await send({ error: this.errorText(error) });
+          } finally {
+            this.pendingPushPages.delete(review);
+          }
+          return;
+        }
         case 'pushCommitDetails': {
           if (message.root !== client.workspaceRoot || this.selectedWorkspace()?.uri.fsPath !== client.workspaceRoot ||
               !this.pushReview.allowsCommit(message.id, surface, message.root, message.hash) ||

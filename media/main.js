@@ -21,6 +21,7 @@ const LOG_DETAIL_DEFAULT_HEIGHT = 190;
 const COMMIT_METADATA_MIN_HEIGHT = 96;
 const COMMIT_METADATA_DEFAULT_HEIGHT = 180;
 const COMMIT_PANEL_MIN_HEIGHT = 0;
+const COMMIT_PANEL_COMPACT_HEIGHT = 48;
 const COMMIT_PANEL_MAX_HEIGHT = 320;
 const COMMIT_PANEL_DEFAULT_HEIGHT = 64;
 // Recent commits fit their contents until the user explicitly resizes the split.
@@ -125,6 +126,7 @@ const ui = {
   commitReviewSequence: 0,
   commitPushOutcomes: new Map(),
   pushReview: undefined,
+  pushReviewOrigin: undefined,
   pushPreparing: undefined,
   pushSelectedHash: undefined,
   pushDetails: undefined,
@@ -302,10 +304,13 @@ function fileStateTitle(change) {
   if (change.kind === 'untracked') return 'New file · Git is not tracking it yet';
   return `Staged: ${describeFileState(change.indexStatus)} · Unstaged: ${describeFileState(change.workingTreeStatus)}`;
 }
+function hasStagedAndWorkingTreeEdits(change) {
+  return change.kind !== 'conflict' && change.kind !== 'untracked' && change.indexStatus !== '.' && change.workingTreeStatus !== '.';
+}
 function fileStateSummary(change) {
   if (change.kind === 'conflict') return 'Conflict';
   if (change.kind === 'untracked') return 'New file';
-  if (change.indexStatus !== '.' && change.workingTreeStatus !== '.') return 'Staged + edits';
+  if (hasStagedAndWorkingTreeEdits(change)) return 'Staged + edits';
   if (change.indexStatus !== '.') return 'Staged';
   return ({ deleted: 'Deleted', renamed: 'Renamed', added: 'Added' })[change.kind] || 'Modified';
 }
@@ -404,6 +409,7 @@ function restoreRepositoryState(root, state = {}) {
   ui.commitReviewOpen = false;
   ui.commitReview = undefined;
   ui.pushReview = undefined;
+  ui.pushReviewOrigin = undefined;
   ui.pushPreparing = undefined;
   clearPushCommitPreview(true);
   ui.graphQuery = state.graphQuery || '';
@@ -1300,11 +1306,25 @@ function renderWorkflow(s) {
     body = `<div class="workflow-route"><strong title="${escapeHtml(p.currentName)}">${escapeHtml(p.currentName)}</strong>${icon('arrow-right')}<strong title="${escapeHtml(p.targetName)}">${escapeHtml(p.targetName)}</strong></div><p>Files compare the two branch tips. Each commit list shows commits absent from the other branch.</p><div class="workflow-tabs" role="tablist" aria-label="Branch comparison">${tabs.map(([tab, label]) => `<button role="tab" aria-selected="${w.tab === tab}" data-workflow-tab="${tab}">${escapeHtml(label)}</button>`).join('')}</div><div class="workflow-files" role="tabpanel">${w.tab === 'files' ? renderWorkflowFiles(p.files) : p[w.tab].commits.length ? p[w.tab].commits.map(commit => `<div class="workflow-commit" title="${escapeHtml(commit.hash)}"><code>${escapeHtml(commit.hash.slice(0, 7))}</code><span>${escapeHtml(commit.subject)}</span></div>`).join('') + (p[w.tab].count > p[w.tab].commits.length ? '<p>Showing the latest 80 commits.</p>' : '') : '<p class="workflow-empty">No unique commits on this side.</p>'}</div>`;
   }
   if (p && !w.loading && !w.error && w.kind === 'stashes') {
-    body = `<div class="workflow-save"><label for="stash-message">Save current changes</label><div><input id="stash-message" placeholder="Optional description" value="${escapeHtml(ui.stashMessage)}" ${ui.busy ? 'disabled' : ''}><button class="primary-button" data-action="save-stash" ${ui.busy || s.operation || !s.changes.length ? 'disabled' : ''}>Save</button></div><p>Includes untracked files and staged edits. Ignored files stay in place.</p></div><div class="workflow-stashes">${p.length ? p.map(stash => `<button class="workflow-stash" data-stash-details="${escapeHtml(stash.hash)}" title="${escapeHtml(stash.subject)}"><span>${icon('archive')}<strong>${escapeHtml(stash.subject)}</strong>${icon('chevron-right')}</span><small><code>${escapeHtml(stash.ref)}</code><time>${absoluteTime(stash.date)}</time></small></button>`).join('') : '<p class="workflow-empty">No saved stashes. Save unfinished work here before switching branches.</p>'}</div>`;
+    body = `<div class="workflow-save"><label for="stash-message">Save current changes</label><div><input id="stash-message" placeholder="Optional description" value="${escapeHtml(ui.stashMessage)}" ${ui.busy ? 'disabled' : ''}><button class="primary-button" data-action="save-stash" ${ui.busy || s.operation || !s.changes.length ? 'disabled' : ''}>Save</button></div><p>Includes untracked files and staged edits. Ignored files stay in place.</p></div>${w.stashError ? `<div class="workflow-stash-notice" role="alert"><strong>Could not save changes</strong><p>${escapeHtml(w.stashError)}</p></div>` : ''}<div class="workflow-stashes">${p.length ? p.map(stash => `<button class="workflow-stash" data-stash-details="${escapeHtml(stash.hash)}" title="${escapeHtml(stash.subject)}"><span>${icon('archive')}<strong>${escapeHtml(stash.subject)}</strong>${icon('chevron-right')}</span><small><code>${escapeHtml(stash.ref)}</code><time>${absoluteTime(stash.date)}</time></small></button>`).join('') : '<p class="workflow-empty">No saved stashes. Save unfinished work here before switching branches.</p>'}</div>`;
   }
   if (p && !w.loading && !w.error && w.kind === 'stashDetails') {
-    body = `<button class="text-button" data-action="stashes">${icon('arrow-left')} Back to Stashes</button><div class="workflow-stash-heading"><strong>${escapeHtml(p.subject)}</strong><small>${escapeHtml(p.ref)} · ${absoluteTime(p.date)} · ${p.files.length} files</small></div><p>Restore also restores the staged state. The saved copy is kept. Your current working tree must be clean.</p><div class="workflow-files">${renderWorkflowFiles(p.files)}</div>`;
-    footer = `<button class="push-review-cancel" data-action="drop-stash" ${ui.busy ? 'disabled' : ''}>Delete saved copy…</button><button class="primary-button" data-action="apply-stash" ${ui.busy || s.operation || s.changes.length ? 'disabled' : ''} title="${s.changes.length ? 'Save or commit your current changes first' : 'Restore changes and keep the saved copy'}">Restore</button>`;
+    const conflicted = Boolean(s.operation?.files.length);
+    const blocked = Boolean(s.operation || s.changes.length);
+    const blocker = s.operation
+      ? conflicted ? 'Resolve the current conflicts before restoring a stash.' : 'Finish the current Git operation before restoring a stash.'
+      : 'Save or commit your current changes before restoring this stash.';
+    const failureTitle = w.stashAction === 'drop' ? 'Could not delete the saved copy' : 'Could not restore this stash';
+    const failure = w.stashError ? `<div class="workflow-stash-notice" role="alert"><strong>${failureTitle}</strong><p>${escapeHtml(w.stashError)}</p></div>` : '';
+    const nextStep = blocked ? `<div class="workflow-stash-notice"><p>${blocker}</p><button class="text-button" data-action="review-stash-blocker">${conflicted ? 'Open conflicts in Commit' : 'Open Commit to review changes'}</button></div>` : '';
+    body = `<button class="text-button" data-action="stashes">${icon('arrow-left')} Back to Stashes</button>
+      <div class="workflow-stash-heading"><strong>${escapeHtml(p.subject)}</strong><small>${escapeHtml(p.ref)} · <code>${escapeHtml(p.hash.slice(0, 8))}</code> · ${absoluteTime(p.date)} · ${p.files.length} files</small></div>
+      <p>Restore brings back the staged state and keeps the saved copy.</p>
+      ${failure}${nextStep}
+      <div class="workflow-files">${renderWorkflowFiles(p.files)}</div>
+      <div class="workflow-stash-options"><button class="text-button" data-action="toggle-stash-options" aria-expanded="${Boolean(w.stashOptions)}" aria-controls="kivo-stash-options" ${ui.busy ? 'disabled' : ''}>${icon(w.stashOptions ? 'chevron-down' : 'chevron-right')} Stash options</button>
+      <div id="kivo-stash-options" ${w.stashOptions ? '' : 'hidden'}>${w.stashOptions ? `<button class="text-button" data-action="drop-stash" ${ui.busy ? 'disabled' : ''}>Delete saved copy…</button>` : ''}</div></div>`;
+    footer = `<button class="push-review-cancel" data-action="close-workflow">Close</button><button class="primary-button" data-action="apply-stash" ${ui.busy || blocked ? 'disabled' : ''} title="${blocked ? blocker : 'Restore changes and keep the saved copy'}">Restore</button>`;
   }
   return `<div class="push-review-overlay workflow-overlay"><div class="push-review-scrim" data-action="close-workflow"></div><section class="push-review-dialog workflow-dialog" role="dialog" aria-modal="true" aria-labelledby="workflow-title"><header><div><small>${icon('repo')} ${escapeHtml(s.repositoryName)}</small><h2 id="workflow-title">${title}</h2></div><button data-action="close-workflow" aria-label="Close workflow">${icon('close')}</button></header><div class="push-review-body">${body}</div><footer>${footer || '<button class="push-review-cancel" data-action="close-workflow">Close</button>'}</footer></section></div>`;
 }
@@ -1793,7 +1813,7 @@ function renderChanges(s) {
       <div class="list-heading"><label class="list-check check"><input type="checkbox" data-select-list="${escapeHtml(list.id)}" aria-label="Select matching files in ${escapeHtml(list.name)}" ${allSelected ? 'checked' : ''} ${ui.busy || !changes.length ? 'disabled' : ''}><span></span></label><button class="list-collapse" data-collapse="${escapeHtml(list.id)}" aria-expanded="${!collapsed}">
         ${icon('chevron-down', 'disclosure')}<span class="active-dot" title="${list.active ? 'Active changelist' : ''}"></span><span class="list-name">${escapeHtml(list.name)}</span>${s.changelists.length > 1 ? `<span class="count">${filtersActive ? `${changes.length}/${list.changes.length}` : list.changes.length}</span>` : ''}
       </button><button class="list-more" data-list-menu="${escapeHtml(list.id)}" aria-label="Actions for ${escapeHtml(list.name)}" aria-expanded="${ui.listMenuId === list.id}">${icon('more')}</button></div>
-      <div class="file-list-shell"><div class="file-list ${list.changes.length ? '' : 'empty'}" data-drop-list="${escapeHtml(list.id)}">
+      <div class="file-list-shell" ${collapsed ? 'inert' : ''}><div class="file-list ${list.changes.length ? '' : 'empty'}" data-drop-list="${escapeHtml(list.id)}">
         ${tracked.length ? `<div class="file-group-heading" role="heading" aria-level="3"><span>Tracked</span>${untracked.length ? `<span>${tracked.length}</span>` : ''}</div>${tracked.map((change) => renderFile(change, list.id)).join('')}` : ''}
         ${untracked.length ? `<div class="file-group-heading untracked-group" role="heading" aria-level="3"><span>Untracked</span>${tracked.length ? `<span>${untracked.length}</span>` : ''}</div>${untracked.map((change) => renderFile(change, list.id)).join('')}` : ''}
       </div></div><div class="list-menu ${ui.listMenuId === list.id ? 'open' : ''}" role="menu" ${ui.listMenuId === list.id ? '' : 'inert'}>
@@ -1834,7 +1854,7 @@ function renderChanges(s) {
 
 function renderCommitReview(s) {
   const { selectedChanges } = changeSelection();
-  const partial = selectedChanges.filter((change) => change.indexStatus !== '.' && change.workingTreeStatus !== '.').length;
+  const partial = selectedChanges.filter(hasStagedAndWorkingTreeEdits).length;
   const detached = s.branch === '(detached)';
   const canReviewPush = canReviewCommitPush(s);
   const hasUpstream = Boolean(s.upstream && !s.upstreamGone);
@@ -1887,7 +1907,7 @@ function renderPushReview(s) {
     : '');
   return `<div class="push-review-overlay"><div class="push-review-scrim" data-action="cancel-push-review"></div>
     <section class="push-review-dialog" role="dialog" aria-modal="true" aria-labelledby="push-review-title" aria-describedby="push-review-description">
-      <header><div><small>${icon('repo')} ${escapeHtml(s.repositoryName)}</small><h2 id="push-review-title">${icon(p.publish ? 'cloud-upload' : 'arrow-up')} ${review.rejection ? 'Push rejected' : p.publish ? 'Publish branch' : connecting ? 'Connect branch' : 'Push commits'}</h2></div><button data-action="cancel-push-review" aria-label="Close push review" title="Close">${icon('close')}</button></header>
+      <header><div><small>${icon('repo')} ${escapeHtml(s.repositoryName)}</small><h2 id="push-review-title" tabindex="-1">${icon(p.publish ? 'cloud-upload' : 'arrow-up')} ${review.rejection ? 'Push rejected' : p.publish ? 'Publish branch' : connecting ? 'Connect branch' : 'Push commits'}</h2></div><button data-action="cancel-push-review" aria-label="Close push review" title="Close">${icon('close')}</button></header>
       <div class="push-review-body"><p id="push-review-description">${review.afterCommit ? 'Commit saved locally. Review the destination.' : 'Review the destination and outgoing commits.'}</p>
         <div class="push-review-route"><div><span class="push-route-label">Local</span>${icon('git-branch')}<strong>${escapeHtml(p.branch)}</strong></div><div class="push-route-target"><span class="push-route-label">Remote</span>${icon('cloud')}<strong>${escapeHtml(`${p.remote}/${p.targetBranch}`)}</strong></div></div>
         ${p.setUpstream ? `<p class="push-publish-note">${icon('git-branch')}<span>${p.publish ? 'Creates this remote branch' : 'Uses the existing remote branch'} and sets it as the local branch’s upstream.</span></p>` : ''}
@@ -1898,21 +1918,46 @@ function renderPushReview(s) {
         <div class="push-review-commits" aria-label="Outgoing commits">${p.commits.map((commit) => {
           const expanded = ui.pushSelectedHash === commit.hash;
           return `<div class="push-review-entry" data-hash="${escapeHtml(commit.hash)}"><button class="push-review-commit" data-push-commit="${escapeHtml(commit.hash)}" aria-expanded="${expanded}" ${expanded ? `aria-controls="push-files-${review.id}-${escapeHtml(commit.hash)}"` : ''} title="${expanded ? 'Hide' : 'Show'} changed files · ${escapeHtml(commit.subject)}">${icon(expanded ? 'chevron-down' : 'chevron-right', 'push-commit-disclosure')}<span class="push-commit-dot" aria-hidden="true"></span><code title="${escapeHtml(commit.hash)}">${escapeHtml(commit.hash.slice(0, 7))}</code><span class="push-commit-subject">${escapeHtml(commit.subject)}</span></button>${expanded ? renderPushCommitPreview(commit) : ''}</div>`;
-        }).join('')}${p.ahead > p.commits.length ? `<p class="push-review-more">+ ${p.ahead - p.commits.length} more commits</p>` : ''}</div>
+        }).join('')}${p.ahead > p.commits.length ? `<button class="push-review-more" data-action="load-more-push-commits"${review.loadingMore ? ' aria-disabled="true"' : ''}>${review.loadingMore ? 'Loading commits…' : `Show ${Math.min(40, p.ahead - p.commits.length)} more commits`}</button>` : ''}${review.pageError ? `<p class="push-review-warning" role="alert">${escapeHtml(review.pageError)}</p>` : ''}</div>
       </div>
       <footer><button class="push-review-cancel" data-action="cancel-push-review">Cancel</button><button class="primary-button" data-action="${blocked ? 'fetch-push-review' : 'confirm-push-review'}" ${noOutgoing ? 'disabled' : ''}>${icon(blocked ? 'sync' : p.publish ? 'cloud-upload' : 'arrow-up')} ${blocked ? review.refreshed ? 'Refresh Review' : 'Fetch and Review' : confirmLabel}</button></footer>
     </section>
   </div>`;
 }
 
+function rememberPushReviewOrigin(kind, branch) {
+  ui.pushReviewOrigin = { root: ui.snapshot?.root, kind, branch };
+}
+
+function restorePushReviewFocus(origin, review) {
+  if (ui.pushReview || ui.workflow || ui.commitReviewOpen || ui.worktreeReview || review.root !== ui.snapshot?.root) return;
+  const kind = origin?.root === review.root ? origin.kind : undefined;
+  const preferred = kind === 'history-branch'
+    ? [`[data-log-branch="${CSS.escape(origin.branch)}"][data-branch-remote="false"]`]
+    : kind === 'branch-picker' ? ['[data-action="branches"]']
+    : kind === 'toolbar-more' ? ['[data-action="toolbar-more"]']
+    : kind === 'history-more' ? ['[data-action="history-toolbar-more"]']
+    : kind === 'commit-message' || (!kind && review.afterCommit) ? ['#commit-message', '[data-action="edit-commit-message"]']
+    : ['[data-action="push"]'];
+  const fallback = surface === 'history' ? ['#graph-search', '[data-action="history-toolbar-more"]'] : ['#commit-message', '[data-action="branches"]'];
+  const visible = element => !element.matches(':disabled') && element.getClientRects().length && !element.closest('[inert]');
+  for (const choice of [...preferred, ...fallback]) {
+    const element = [...app.querySelectorAll(choice)].find(visible);
+    if (element) { element.focus({ preventScroll: true }); return; }
+  }
+}
+
 function respondPushReview(choice) {
   if (!ui.pushReview) return;
-  const { id, root } = ui.pushReview;
+  const review = ui.pushReview;
+  const { id, root } = review;
+  const origin = ui.pushReviewOrigin;
   ui.pushReview = undefined;
+  if (choice === 'cancel') ui.pushReviewOrigin = undefined;
   clearPushCommitPreview(true);
   render();
   post('respondPushReview', { id, root, choice });
-  app.querySelector('[data-action="push"]')?.focus();
+  restorePushReviewFocus(origin, review);
 }
 
 function clearPushCommitPreview(clearCache = false) {
@@ -2036,14 +2081,17 @@ function renderRecentCommits(s) {
 
 function renderFile(change, listId) {
   const checked = ui.selected.has(change.path);
+  const fileState = fileStateSummary(change);
+  const mixed = hasStagedAndWorkingTreeEdits(change);
   const filename = change.path.split('/').pop();
   const parent = change.path.includes('/') ? change.path.slice(0, change.path.lastIndexOf('/')) : '';
   return `<div class="file-row ${change.kind} ${checked ? 'selected' : ''} ${ui.focusedPath === change.path ? 'focused' : ''}" draggable="${!ui.busy}" data-file-row data-path="${escapeHtml(change.path)}" data-list-id="${escapeHtml(listId)}" title="${escapeHtml(change.path)}">
-    <label class="check"><input type="checkbox" aria-label="Select ${escapeHtml(change.path)}" data-select="${escapeHtml(change.path)}" ${checked ? 'checked' : ''} ${ui.busy ? 'disabled' : ''}><span></span></label>
-    <button class="file-main" data-diff="${escapeHtml(change.path)}" data-original-path="${escapeHtml(change.originalPath || '')}" data-kind="${escapeHtml(change.kind)}" tabindex="${ui.focusedPath === change.path ? '0' : '-1'}" aria-keyshortcuts="M" aria-label="Preview diff for ${escapeHtml(change.path)}; ${escapeHtml(fileStateSummary(change))}; ${escapeHtml(fileStateTitle(change))}; press M to move to another changelist" title="${escapeHtml(change.path)} · ${escapeHtml(fileStateTitle(change))} · Press M to move to another changelist">
+    <label class="check"><input type="checkbox" tabindex="-1" aria-label="Select ${escapeHtml(change.path)}" data-select="${escapeHtml(change.path)}" ${checked ? 'checked' : ''} ${ui.busy ? 'disabled' : ''}><span></span></label>
+    <button class="file-main" data-diff="${escapeHtml(change.path)}" data-original-path="${escapeHtml(change.originalPath || '')}" data-kind="${escapeHtml(change.kind)}" tabindex="${ui.focusedPath === change.path ? '0' : '-1'}" aria-keyshortcuts="Enter Space Shift+F10 M" aria-label="Preview diff for ${escapeHtml(change.path)}; ${escapeHtml(fileState)}; ${escapeHtml(fileStateTitle(change))}; ${checked ? 'selected for commit' : 'not selected for commit'}; Space to toggle selection, Shift+F10 for actions, M to move to another changelist" title="${escapeHtml(change.path)} · ${escapeHtml(fileStateTitle(change))} · Press M to move to another changelist">
       ${renderFileTypeIcon(change)}<span class="file-name">${escapeHtml(filename)}</span>${parent ? `<span class="file-parent">${escapeHtml(parent)}</span>` : ''}
     </button>
-    <button class="file-more" data-file-menu aria-label="More actions for ${escapeHtml(change.path)}" title="More actions" aria-haspopup="menu" aria-expanded="${ui.fileContextMenu?.path === change.path}">${icon('more')}</button>
+    ${mixed ? `<span class="file-mixed-state" aria-hidden="true" title="${escapeHtml(fileStateTitle(change))}">${worktreeText('Staged + edits', '已暂存 + 未暂存')}</span>` : ''}
+    <button class="file-more" tabindex="-1" data-file-menu aria-label="More actions for ${escapeHtml(change.path)}" title="More actions" aria-haspopup="menu" aria-expanded="${ui.fileContextMenu?.path === change.path}">${icon('more')}</button>
   </div>`;
 }
 
@@ -2468,7 +2516,13 @@ function renderLogFilterBar(s, commits) {
   const branchOptions = [...new Set([ref, ...[...s.branches, ...(s.tags || [])].map((branch) => branch.name)])]
     .filter(Boolean).sort((a, b) => a.localeCompare(b));
   const authorOptions = [...new Set(s.commits.map((commit) => commit.author))].sort((a, b) => a.localeCompare(b));
-  const filterCount = [ui.graphAuthorFilter.trim(), ui.graphAgeFilter !== 'all', ui.graphPathFilter.trim()].filter(Boolean).length;
+  const dateRanges = { '7d': text('7 days', '最近 7 天'), '30d': text('30 days', '最近 30 天'), '90d': text('90 days', '最近 90 天') };
+  const activeFilters = [
+    ['author', text('Author', '作者'), ui.graphAuthorFilter.trim()],
+    ['age', text('Date', '日期'), dateRanges[ui.graphAgeFilter]],
+    ['path', text('Path', '路径'), ui.graphPathFilter.trim()]
+  ].filter(([, , value]) => value);
+  const filterCount = activeFilters.length;
   const canReset = Boolean(filterCount || ref || ui.graphQuery.trim());
   const countLabel = historySearchActive()
     ? ui.historySearchLoading ? text('Searching history…', '正在搜索历史记录…')
@@ -2479,7 +2533,19 @@ function renderLogFilterBar(s, commits) {
   const filters = text('Advanced filters', '高级筛选');
   const filterLabel = filterCount ? `${filters}${text(`, ${filterCount} active`, `，已启用 ${filterCount} 项`)}` : filters;
   const resetLabel = text('Reset search and filters', '重置搜索和筛选条件');
-  return `<div class="log-filter-bar" lang="${zh ? 'zh' : 'en'}"><div class="graph-toolbar-head">
+  const checkout = s.branch === '(detached)' ? text('Detached HEAD', '分离 HEAD') : s.branch || 'HEAD';
+  const viewing = ref || allRefs;
+  const checkoutLabel = text('Checked out', '当前检出');
+  const viewingLabel = text('Viewing', '正在查看');
+  const scope = `<div class="history-compact-scope" role="group" aria-label="${text('History scope', '历史记录范围')}">
+    <span class="history-scope-item" title="${escapeHtml(`${checkoutLabel}: ${checkout}`)}"><small>${checkoutLabel}</small> <strong>${escapeHtml(checkout)}</strong></span>
+    <span class="history-scope-item" title="${escapeHtml(`${viewingLabel}: ${viewing}`)}"><small>${viewingLabel}</small> <strong>${escapeHtml(viewing)}</strong></span>
+  </div>`;
+  const chips = activeFilters.length ? `<div class="history-active-filters" role="group" aria-label="${text('Active history filters', '已启用的历史筛选')}">${activeFilters.map(([key, label, value]) => {
+    const remove = text(`Remove ${label.toLowerCase()} filter: ${value}`, `移除${label}筛选：${value}`);
+    return `<button type="button" id="kivo-active-history-filter-${key}" data-history-filter="${key}" aria-label="${escapeHtml(remove)}" title="${escapeHtml(remove)}"><span>${label}: ${escapeHtml(value)}</span>${icon('close')}</button>`;
+  }).join('')}</div>` : '';
+  return `<div class="log-filter-bar" lang="${zh ? 'zh' : 'en'}">${scope}<div class="graph-toolbar-head">
     <label class="graph-search log-search" title="${text('Search commits by text or hash', '按文本或哈希搜索提交')}">${icon('search')}<input id="graph-search" aria-label="${text('Search by text or hash', '按文本或哈希搜索')}" placeholder="${text('Search commits', '搜索提交或哈希')}" value="${escapeHtml(ui.graphQuery)}"></label>
     <select id="kivo-history-filter-ref" class="history-ref-select" data-graph-filter="branch" aria-label="${text('Filter by branch or tag', '按分支或标签筛选')}" title="${escapeHtml(ref || allRefs)}"><option value="" ${ref ? '' : 'selected'}>${allRefs}</option>${branchOptions.map((branch) => `<option value="${escapeHtml(branch)}" ${ref === branch ? 'selected' : ''}>${escapeHtml(branch)}</option>`).join('')}</select>
     <div class="history-filter-disclosure">
@@ -2495,7 +2561,7 @@ function renderLogFilterBar(s, commits) {
       </div>
     </div>
     <span class="log-result-count" aria-live="polite" title="${countLabel}">${countLabel}</span>
-  </div></div>`;
+  </div>${chips}</div>`;
 }
 
 function positionHistoryFilters() {
@@ -2911,6 +2977,7 @@ function runBranchContextAction(event) {
     else updateBranchFromHistory(menu.ref);
   }
   if (action === 'push' && !ui.busy && !menu.remote) {
+    rememberPushReviewOrigin(menu.fromPopup ? 'branch-picker' : 'history-branch', menu.ref);
     if (menu.current) post('push');
     else post('pushBranch', { branch: menu.ref });
   }
@@ -3170,8 +3237,16 @@ function commitPanelBounds(splitter) {
     ? view.clientHeight - (view.querySelector('.commit-lower')?.offsetHeight || 0) - (view.querySelector('.commit-zone-splitter')?.offsetHeight || 0)
     : (content?.clientHeight || 0);
   const available = paneHeight - chrome - form;
-  // Only the editor consumes this budget. Labels and action buttons never shrink.
-  const maximum = content ? Math.min(COMMIT_PANEL_MAX_HEIGHT, Math.max(0, available - 112)) : COMMIT_PANEL_MAX_HEIGHT;
+  // Normally reserve four rows of changes. If selection controls wrap, yield
+  // some of that space to the editor instead of clipping the line being typed.
+  // This adjusts the ceiling only; an explicitly collapsed editor stays at 0.
+  const treeReserve = clamp(available - COMMIT_PANEL_COMPACT_HEIGHT, 40, 112);
+  // The short, scrollable layout can fit an editor independently of the
+  // visible pane height, so even a collapsed draft can be expanded there.
+  const shortScrollable = panel?.querySelector('.commit-selection-hidden') &&
+    window.matchMedia('(max-height: 600px)').matches;
+  const floor = shortScrollable ? COMMIT_PANEL_COMPACT_HEIGHT : 0;
+  const maximum = content ? Math.min(COMMIT_PANEL_MAX_HEIGHT, Math.max(floor, available - treeReserve)) : COMMIT_PANEL_MAX_HEIGHT;
   return { minimum: COMMIT_PANEL_MIN_HEIGHT, maximum };
 }
 
@@ -3418,15 +3493,16 @@ function bind() {
   bindContextMenuDelegation();
   once('[data-action]', 'click', (event) => {
     const button = event.currentTarget;
-    if (button.closest('#kivo-history-actions-menu') && button.dataset.action !== 'stashes') closeHistoryActions(true);
-    handleAction(button.dataset.action);
+    const fromHistoryMenu = Boolean(button.closest('#kivo-history-actions-menu'));
+    if (fromHistoryMenu && button.dataset.action !== 'stashes') closeHistoryActions(true);
+    handleAction(button.dataset.action, fromHistoryMenu ? 'history-more' : undefined);
   });
   once('[data-toolbar-action]', 'click', (event) => {
     event.stopPropagation();
     const action = event.currentTarget.dataset.toolbarAction;
     ui.toolbarMenuOpen = false;
     render();
-    handleAction(action);
+    handleAction(action, 'toolbar-more');
   });
   once('[data-review-diff]', 'click', (event) => {
     if (!ui.commitReview?.fingerprint) return;
@@ -3661,6 +3737,21 @@ function bind() {
     ui.branchVisibleCounts[group] = (ui.branchVisibleCounts[group] || BRANCH_PAGE_SIZE) + BRANCH_PAGE_SIZE;
     render();
     requestAnimationFrame(() => (app.querySelector(`[data-branch-more="${group}"]`) || app.querySelector(`[data-branch-group="${group}"]`))?.focus());
+  });
+  once('[data-history-filter]', 'click', (event) => {
+    const button = event.currentTarget;
+    const key = button.dataset.historyFilter;
+    if (key === 'author') ui.graphAuthorFilter = '';
+    else if (key === 'age') ui.graphAgeFilter = 'all';
+    else if (key === 'path') ui.graphPathFilter = '';
+    else return;
+    const nextId = (button.nextElementSibling || button.previousElementSibling)?.id;
+    ui.graphScrollTop = 0;
+    requestHistorySearch();
+    if (!historySearchActive()) { reconcileHistorySelection(); render(); }
+    persist();
+    const next = (nextId && document.getElementById(nextId)) || app.querySelector('#kivo-history-filters-trigger');
+    next?.focus({ preventScroll: true });
   });
   once('[data-graph-filter]', 'change', (event) => {
     const select = event.currentTarget;
@@ -3975,7 +4066,7 @@ function bind() {
   });
 }
 
-function handleAction(action) {
+function handleAction(action, origin) {
   if (action === 'open-worktree-review') { if (ui.snapshot) post('worktreeReviewOpen', { root: ui.snapshot.root }); return; }
   if (action === 'close-worktree-review') { closeWorktreeReview(); return; }
   if (action === 'refresh-worktree-review') { requestWorktreeReviewList(); return; }
@@ -3997,12 +4088,44 @@ function handleAction(action) {
     requestAnimationFrame(() => app.querySelector('[data-commit][tabindex="0"]')?.focus({ preventScroll: true }));
     return;
   }
-  if (action === 'save-stash' && !ui.busy) { post('stashCreate', { root: ui.snapshot.root, message: ui.stashMessage }); return; }
-  if ((action === 'apply-stash' || action === 'drop-stash') && !ui.busy && ui.workflow?.payload) { post(action === 'apply-stash' ? 'stashApply' : 'stashDrop', { root: ui.workflow.root, hash: ui.workflow.payload.hash }); return; }
+  if (action === 'save-stash' && !ui.busy && ui.workflow?.kind === 'stashes') {
+    ui.workflow.stashAction = 'save';
+    post('stashCreate', { root: ui.snapshot.root, message: ui.stashMessage });
+    return;
+  }
+  if (action === 'toggle-stash-options' && !ui.busy && ui.workflow?.kind === 'stashDetails') {
+    ui.workflow.stashOptions = !ui.workflow.stashOptions;
+    render();
+    return;
+  }
+  if (action === 'review-stash-blocker' && ui.workflow?.kind === 'stashDetails') {
+    closeWorkflow();
+    if (surface === 'history') post('showChanges');
+    else requestAnimationFrame(() => app.querySelector('.conflict-state button:not(:disabled), .commit-changes-tree [data-diff][tabindex="0"], #commit-message')?.focus());
+    return;
+  }
+  if (action === 'apply-stash' || action === 'drop-stash') {
+    const w = ui.workflow, s = ui.snapshot;
+    if (ui.busy || w?.kind !== 'stashDetails' || !w.payload || w.root !== s?.root) return;
+    if (action === 'apply-stash' ? s.operation || s.changes.length : !w.stashOptions) return;
+    w.stashAction = action === 'apply-stash' ? 'apply' : 'drop';
+    post(action === 'apply-stash' ? 'stashApply' : 'stashDrop', { root: w.root, hash: w.payload.hash });
+    return;
+  }
   if (['continue-operation', 'abort-operation', 'skip-operation'].includes(action) && !ui.busy && ui.snapshot.operation) { post(({ 'continue-operation': 'continueOperation', 'abort-operation': 'abortOperation', 'skip-operation': 'skipOperation' })[action], { root: ui.snapshot.root, token: ui.snapshot.operation.token }); return; }
   if (action === 'cancel-push-review') { respondPushReview('cancel'); return; }
   if (action === 'confirm-push-review') { respondPushReview('push'); return; }
   if (action === 'fetch-push-review') { respondPushReview('fetch'); return; }
+  if (action === 'load-more-push-commits') {
+    const review = ui.pushReview;
+    if (review && !review.loadingMore && review.preview.commits.length < review.preview.ahead) {
+      review.loadingMore = true;
+      review.pageError = undefined;
+      render();
+      post('pushReviewPage', { id: review.id, root: review.root, offset: review.preview.commits.length });
+    }
+    return;
+  }
   if (action === 'edit-commit-message') {
     const expand = ui.commitMessageHeight === 0;
     applyCommitPanelHeight(app.querySelector('[data-commit-panel-splitter]'), expand ? COMMIT_PANEL_DEFAULT_HEIGHT : 0);
@@ -4091,7 +4214,10 @@ function handleAction(action) {
   if (action === 'save-detached-head' && !ui.busy && ui.snapshot?.branch === '(detached)') {
     post('createBranch', { startPoint: ui.snapshot.headOid || 'HEAD' });
   }
-  if ((action === 'fetch' || action === 'push') && !ui.busy && ui.syncPhase !== 'fetching') post(action);
+  if ((action === 'fetch' || action === 'push') && !ui.busy && ui.syncPhase !== 'fetching') {
+    if (action === 'push') rememberPushReviewOrigin(origin || 'push');
+    post(action);
+  }
   if (action === 'pull-menu' && !ui.busy && ui.syncPhase !== 'fetching') {
     ui.pullMenuOpen = !ui.pullMenuOpen;
     render();
@@ -4278,6 +4404,7 @@ function submitReviewedCommit(andPush = false) {
   ui.commitReviewOpen = false;
   ui.commitReview = undefined;
   render();
+  if (andPush) rememberPushReviewOrigin('commit-message');
   post(andPush ? 'commitAndPush' : 'commit', { root, branch, ...(headOid ? { head: headOid } : {}), message: ui.commitMessage, paths, review: review.fingerprint });
 }
 
@@ -4448,7 +4575,8 @@ window.addEventListener('message', (event) => {
   }
   if (message.type === 'pushReview') {
     if (message.root !== ui.snapshot?.root || ui.pushReview?.id > message.id) return;
-    if (ui.pushReview?.id !== message.id) clearPushCommitPreview(true);
+    const opening = ui.pushReview?.id !== message.id;
+    if (opening) clearPushCommitPreview(true);
     ui.pushReview = message;
     ui.commitReviewOpen = false;
     ui.commitReview = undefined;
@@ -4458,14 +4586,34 @@ window.addEventListener('message', (event) => {
     ui.fileContextMenu = undefined;
     ui.toolbarMenuOpen = false;
     render();
-    requestAnimationFrame(() => app.querySelector('.push-review-dialog footer .primary-button')?.focus());
+    if (opening) requestAnimationFrame(() => {
+      if (ui.pushReview?.id === message.id && !document.activeElement?.closest('.push-review-dialog')) {
+        app.querySelector('#push-review-title')?.focus();
+      }
+    });
     return;
   }
   if (message.type === 'pushReviewClosed') {
     if (message.id !== ui.pushReview?.id) return;
+    const review = ui.pushReview;
+    const origin = ui.pushReviewOrigin;
     ui.pushReview = undefined;
+    ui.pushReviewOrigin = undefined;
     clearPushCommitPreview(true);
     render();
+    restorePushReviewFocus(origin, review);
+    return;
+  }
+  if (message.type === 'pushReviewPage') {
+    const review = ui.pushReview;
+    if (!review || review.id !== message.id || review.root !== message.root || ui.snapshot?.root !== message.root ||
+        !review.loadingMore || review.preview.commits.length !== message.offset) return;
+    const focusNext = document.activeElement?.matches('[data-action="load-more-push-commits"]');
+    review.loadingMore = false;
+    review.pageError = message.error;
+    if (message.commits?.length) review.preview.commits.push(...message.commits);
+    render();
+    if (focusNext && message.commits?.length) app.querySelector(`[data-push-commit="${CSS.escape(message.commits[0].hash)}"]`)?.focus();
     return;
   }
   if (message.type === 'pushCommitDetails' || message.type === 'pushCommitDetailsError') {
@@ -4606,7 +4754,6 @@ window.addEventListener('message', (event) => {
     const previousBranch = ui.snapshot?.branch;
     const nextRoot = message.payload.root;
     if (ui.worktreeReview && ui.worktreeReview.root !== nextRoot) closeWorktreeReview(false);
-    if (ui.workflow?.kind === 'stashDetails' && ui.workflow.error && message.payload.operation?.files.length) closeWorkflow();
     if (ui.workflow && (ui.workflow.root !== nextRoot || ui.workflow.kind === 'compare' && ui.workflow.payload && ui.workflow.payload.currentOid !== message.payload.headOid)) closeWorkflow();
     if (previousRoot && previousRoot !== nextRoot) saveRepositoryState(previousRoot);
     if (previousRoot !== nextRoot) {
@@ -4693,6 +4840,7 @@ window.addEventListener('message', (event) => {
     closeWorktreeReview(false);
     if (message.type === 'empty') ui.pendingWorktreeReviewOpen = undefined;
     ui.pushReview = undefined;
+    ui.pushReviewOrigin = undefined;
     ui.pushPreparing = undefined;
     clearPushCommitPreview(true);
     clearRecentCommitPreview(true);
@@ -4741,9 +4889,17 @@ window.addEventListener('message', (event) => {
     updateCheckoutFeedback(message);
     if (message.phase === 'loading') ui.pullMenuOpen = false;
     if (clearsCommit) { ui.commitMessage = ''; ui.selected.clear(); persist(); }
-    if (message.kind === 'stash' && message.phase !== 'loading' && ui.workflow && (!message.feedbackSurface || message.feedbackSurface === surface)) {
-      if (message.phase === 'success') { ui.stashMessage = ''; requestWorkflow('stashes'); }
-      else { ui.workflow.error = message.message; ui.workflow.loading = false; }
+    const stashWorkflow = ui.workflow;
+    if (message.kind === 'stash' && stashWorkflow?.stashAction && (!message.feedbackSurface || message.feedbackSurface === surface)) {
+      if (message.phase === 'loading') {
+        stashWorkflow.stashOperationId = message.id;
+        stashWorkflow.stashError = undefined;
+      } else if (stashWorkflow.stashOperationId === message.id) {
+        if (message.phase === 'success') {
+          if (stashWorkflow.stashAction === 'save') ui.stashMessage = '';
+          requestWorkflow('stashes');
+        } else stashWorkflow.stashError = message.message;
+      }
     }
     render();
     loadingToasts.forEach((item) => dismissToast(item));

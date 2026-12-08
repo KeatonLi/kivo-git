@@ -18,7 +18,7 @@ async function handlers() {
   runInNewContext(await readFile('media/change-selection.js', 'utf8'), context);
   const source = await readFile('media/main.js', 'utf8');
   const ast = ts.createSourceFile('main.js', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
-  const names = new Set(['changeSelection', 'orderedPaths', 'setSelection', 'commitBlocker', 'canReviewCommitPush', 'commitReviewScope', 'commit', 'receiveCommitReview', 'submitReviewedCommit', 'handleAction', 'renderSelectionStatus', 'runFileContextAction', 'matchesChangeFilter',
+  const names = new Set(['changeSelection', 'orderedPaths', 'setSelection', 'commitBlocker', 'canReviewCommitPush', 'commitReviewScope', 'commit', 'receiveCommitReview', 'submitReviewedCommit', 'rememberPushReviewOrigin', 'handleAction', 'renderSelectionStatus', 'runFileContextAction', 'matchesChangeFilter',
     'recordCommitPushOutcome', 'reconcileCommitPushOutcomes', 'commitPushContextKey', 'commitPushStatusRows']);
   const handlers = ast.statements.filter((node) => ts.isFunctionDeclaration(node) && node.name && names.has(node.name.text));
   runInNewContext(handlers.map((node) => node.getText(ast)).join('\n'), context);

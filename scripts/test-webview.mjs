@@ -11,6 +11,9 @@ import { verifyWorktreeReview } from './worktree-review-regressions.mjs';
 import { verifyCheckoutRecovery } from './checkout-recovery-regressions.mjs';
 import { verifyInteractionMotion } from './motion-regressions.mjs';
 import { verifyDiffReadingPosition } from './diff-reading-regressions.mjs';
+import { verifyCommitUx } from './commit-ux-regressions.mjs';
+import { verifyPushUx } from './push-ux-regressions.mjs';
+import { verifyHistoryUx } from './history-ux-regressions.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const require = createRequire(import.meta.url);
@@ -227,6 +230,9 @@ try {
   await verifyHistoryPresentation(page, query => openSurface(page, query));
   await verifyHistoryDetailResize(page, query => openSurface(page, query));
   await verifyHistoryViewportCoverage(page, query => openSurface(page, query));
+  await verifyCommitUx(page, query => openSurface(page, query));
+  await verifyPushUx(page, query => openSurface(page, query));
+  await verifyHistoryUx(page, query => openSurface(page, query));
   await verifyWorktreeReview(page, query => openSurface(page, query));
 
   await page.goto(`${baseUrl}/test/visual-preview.html?surface=changes&state=loading`);
@@ -1176,9 +1182,37 @@ try {
   await page.waitForSelector('[data-action="apply-stash"]');
   assert.equal(await page.locator('[data-action="apply-stash"]').isDisabled(), true, 'Dirty work must be saved before restoring a stash.');
   assert.equal(await page.locator('.workflow-file').count(), 2);
+  assert.equal(await page.locator('[data-action="drop-stash"]').count(), 0, 'Delete is not a primary action.');
+  await page.evaluate(() => { window.__vscodeMessages.length = 0; });
+  await page.getByRole('button', { name: 'Open Commit to review changes' }).click();
+  assert.equal(await page.locator('.workflow-dialog').count(), 0);
+  assert.deepEqual(await page.evaluate(() => window.__vscodeMessages.map(message => message.type)), ['closeWorkflow', 'showChanges'],
+    'Reviewing current changes only navigates; it never saves or restores work.');
+
+  await openHistoryStashes();
+  await page.locator('.workflow-stash').click();
   await page.evaluate(() => emit({ type: 'snapshot', payload: { ...fixture, changes: [], changelists: fixture.changelists.map(list => ({ ...list, changes: [] })) } }));
   await page.locator('[data-action="apply-stash"]').click();
   assert.ok(await page.evaluate(() => window.__vscodeMessages.some(message => message.type === 'stashApply' && message.hash === fixture.commits[0].hash)), 'Restore must target the full stash hash.');
+  await page.evaluate(() => {
+    const info = { type: 'operation', kind: 'stash', root: fixture.root, id: ui.operationId + 1, feedbackSurface: 'history' };
+    emit({ ...info, phase: 'loading', message: 'Restoring stash…' });
+    emit({ ...info, phase: 'error', message: 'Could not apply cleanly' });
+    emit({ type: 'snapshot', payload: { ...fixture, operation: { kind: 'conflicts', token: 'stash-conflict', files: ['src/conflicted.ts'] } } });
+  });
+  assert.match(await page.locator('.workflow-dialog [role="alert"]').textContent(), /Could not restore this stash.*Could not apply cleanly/);
+  assert.match(await page.locator('.workflow-stash-heading').textContent(), /unfinished UI/);
+  assert.equal(await page.locator('.workflow-file').count(), 2, 'Restore errors preserve the exact stash preview and its file differences.');
+  assert.equal(await page.locator('[data-action="retry-workflow"]').count(), 0, 'Reloading preview is not the same as retrying Restore.');
+  assert.equal(await page.locator('[data-action="apply-stash"]').isDisabled(), true);
+  await page.getByRole('button', { name: 'Open conflicts in Commit' }).click();
+  assert.equal(await page.locator('.workflow-dialog').count(), 0);
+  await openHistoryStashes();
+  await page.locator('.workflow-stash').click();
+  const options = page.getByRole('button', { name: 'Stash options' });
+  assert.equal(await options.getAttribute('aria-expanded'), 'false');
+  await options.press('Enter');
+  assert.equal(await options.getAttribute('aria-expanded'), 'true');
   await page.locator('[data-action="drop-stash"]').click();
   assert.ok(await page.evaluate(() => window.__vscodeMessages.some(message => message.type === 'stashDrop' && message.hash === fixture.commits[0].hash)));
   await page.keyboard.press('Escape');

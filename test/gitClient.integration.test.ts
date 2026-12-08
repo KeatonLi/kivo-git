@@ -1128,6 +1128,28 @@ describe('GitClient integration', { timeout: 15_000 }, () => {
     expect((await new GitClient(root).snapshot()).remotes).toEqual([]);
   });
 
+  it('pages outgoing commits pinned to the tracked and publish ranges', async () => {
+    const root = await createRepository(), client = new GitClient(root);
+    await addBareRemote(root);
+    await git(root, ['branch', '--set-upstream-to=origin/main', 'main']);
+    for (let index = 1; index <= 17; index++) await git(root, ['commit', '--allow-empty', '-m', `outgoing ${index}`]);
+    await git(root, ['branch', 'publish-review']);
+    const tracked = await client.pushPreview();
+    const publish = await client.pushBranchPreview('publish-review', 'origin');
+    expect(tracked.ahead).toBe(17);
+    expect(publish.ahead).toBe(17);
+    expect(tracked.commits).toHaveLength(12);
+    expect(publish.commits).toEqual(tracked.commits);
+    // A later local commit and changed remote-tracking refs cannot change either review.
+    await git(root, ['commit', '--allow-empty', '-m', 'not on the review']);
+    await git(root, ['update-ref', 'refs/remotes/origin/main', 'HEAD']);
+    await expect(client.pushReviewPage(tracked, 11)).rejects.toThrow('Reopen Push');
+    const trackedPage = await client.pushReviewPage(tracked, 12);
+    expect(trackedPage.map(commit => commit.subject)).toEqual(['outgoing 5', 'outgoing 4', 'outgoing 3', 'outgoing 2', 'outgoing 1']);
+    expect(await client.pushReviewPage(publish, 12)).toEqual(trackedPage);
+    expect(await git(root, ['rev-parse', 'HEAD'])).not.toBe(tracked.head);
+  });
+
   it('publishes a same-tip branch with zero new commits and establishes its upstream', async () => {
     const root = await createRepository();
     const remote = await addBareRemote(root);
@@ -1360,11 +1382,11 @@ describe('GitClient integration', { timeout: 15_000 }, () => {
     expect(await git(remote, ['rev-parse', 'feature/race'])).toBe(serverHead);
     await git(remote, ['update-ref', '-d', 'refs/heads/feature/race']);
     // Move the ref after performPush has revalidated, immediately before send.
-    const runner = client as unknown as { run(args: string[]): Promise<string> };
+    const runner = client as unknown as { run(args: string[], maxBuffer?: number, options?: { input?: string }): Promise<string> };
     const originalRun = runner.run.bind(client);
-    vi.spyOn(runner, 'run').mockImplementation(async (args) => {
+    vi.spyOn(runner, 'run').mockImplementation(async (args, ...options) => {
       if (args[0] === 'push') await git(remote, ['update-ref', 'refs/heads/feature/race', serverHead]);
-      return originalRun(args);
+      return originalRun(args, ...options);
     });
     await expect(client.push(preview)).rejects.toThrow(/failed to push|stale info/);
     expect(await git(remote, ['rev-parse', 'feature/race'])).toBe(serverHead);

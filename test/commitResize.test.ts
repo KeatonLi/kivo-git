@@ -3,7 +3,7 @@ import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
 
-async function resize() {
+async function resize(paneHeight = 600) {
   let editorHeight = 64;
   const listeners = new Map<string, (event: any) => void>();
   const editor = { getBoundingClientRect: () => ({ height: editorHeight }) };
@@ -13,13 +13,13 @@ async function resize() {
     style: { setProperty: (key: string, value: string) => { if (key === '--commit-message-height') editorHeight = parseFloat(value); } } };
   const chrome = [34, 31, 28, 12].map(height => ({ getBoundingClientRect: () => ({ height }) }));
   const view = { matches: () => true }; // This fixture exercises the normal, user-sized split.
-  const content = { clientHeight: 600, children: [...chrome, tree, panel], closest: () => view,
+  const content = { clientHeight: paneHeight, children: [...chrome, tree, panel], closest: () => view,
     querySelector: (selector: string) => selector === '.commit-panel' ? panel : selector === '#commit-message' ? editor : tree };
   const splitter = { closest: () => content, setAttribute: vi.fn(), setPointerCapture: vi.fn(), hasPointerCapture: () => true, releasePointerCapture: vi.fn(),
     addEventListener: (name: string, handler: (event: any) => void) => listeners.set(name, handler),
     removeEventListener: (name: string) => listeners.delete(name) };
   const context: Record<string, any> = { ui: { commitMessageHeight: 64 }, activeCommitPanelResize: undefined,
-    COMMIT_PANEL_MIN_HEIGHT: 0, COMMIT_PANEL_MAX_HEIGHT: 320, COMMIT_PANEL_DEFAULT_HEIGHT: 64,
+    COMMIT_PANEL_MIN_HEIGHT: 0, COMMIT_PANEL_COMPACT_HEIGHT: 48, COMMIT_PANEL_MAX_HEIGHT: 320, COMMIT_PANEL_DEFAULT_HEIGHT: 64,
     clamp: (v: number, min: number, max: number) => Math.max(min, Math.min(max, v)),
     getComputedStyle: () => ({ marginTop: '0px', marginBottom: '0px' }),
     document: { body: { classList: { add: vi.fn(), remove: vi.fn() } } }, persist: vi.fn() };
@@ -57,6 +57,14 @@ describe('commit editor drag', () => {
     r.move(100);
     expect(r.height()).toBe(64);
     expect(r.context.persist).not.toHaveBeenCalled();
+  });
+
+  it('gives the editor space for two lines when warnings leave less room than usual', async () => {
+    const r = await resize(293);
+    r.move(-300);
+    expect(r.height()).toBe(48);
+    r.move(400);
+    expect(r.height()).toBe(0);
   });
 
   it('limits expansion to a budget that retains file-review space, then reverses immediately', async () => {
