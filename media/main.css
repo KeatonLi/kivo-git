@@ -1035,11 +1035,41 @@ body[data-surface="history"] .content { min-width: 0; background: var(--vscode-p
   flex: 0 0 auto;
   min-height: 42px;
   display: flex;
-  align-items: center;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 5px;
   padding: 6px 10px;
   border-bottom: 1px solid var(--vscode-panel-border, var(--border-subtle));
   background: var(--vscode-panel-background, var(--surface-base));
 }
+.history-compact-scope { display: none; }
+@media (max-width: 620px) {
+  .history-compact-scope { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+}
+.history-focus .history-compact-scope { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.history-scope-item { display: flex; align-items: baseline; gap: 5px; min-width: 0; white-space: nowrap; }
+.history-scope-item small { flex: none; color: var(--vscode-descriptionForeground, var(--muted)); font-size: 10px; }
+.history-scope-item strong { overflow: hidden; text-overflow: ellipsis; font-size: 11px; font-weight: 500; }
+.history-active-filters { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.history-active-filters button {
+  display: flex;
+  align-items: center;
+  flex: 0 1 auto;
+  gap: 4px;
+  min-width: 0;
+  padding: 2px 5px;
+  color: var(--vscode-foreground);
+  background: var(--vscode-toolbar-hoverBackground, var(--surface-soft));
+  border: 1px solid var(--vscode-contrastBorder, var(--border-subtle));
+  border-radius: 4px;
+  font: inherit;
+  font-size: 10px;
+  cursor: pointer;
+}
+.history-active-filters button:hover { background: var(--vscode-toolbar-activeBackground, var(--surface-soft)); }
+.history-active-filters button:focus-visible { outline: 1px solid var(--vscode-focusBorder, var(--accent)); outline-offset: -1px; }
+.history-active-filters button span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.history-active-filters button .codicon { flex: none; font-size: 11px; }
 .log-filter-bar .graph-toolbar-head { position: relative; width: 100%; flex-wrap: wrap; gap: 6px; }
 .log-filter-bar :is(.graph-search, .history-ref-select, .history-filters-trigger) {
   height: 28px;
@@ -1444,6 +1474,7 @@ body.vscode-high-contrast-light .file-row.selected { outline: 1px solid var(--vs
 .parity-mode .commit-upper .file-name { flex: 0 1 auto; }
 .parity-mode .commit-upper .file-parent { flex: 0 4 auto; max-width: 40%; }
 .parity-mode .commit-upper .file-row { border-radius: 5px; margin: 0 4px; padding-left: 8px; }
+.file-mixed-state { flex: 0 0 auto; padding: 1px 4px; border-radius: 3px; border: 1px solid currentColor; color: inherit; font-size: 10px; line-height: 1.2; white-space: nowrap; }
 .parity-mode .commit-upper .commit-panel {
   border-top: 1px solid var(--vscode-panel-border, var(--border-subtle));
   padding: 4px 10px 8px;
@@ -1552,6 +1583,22 @@ body.commit-zone-resizing, body.commit-zone-resizing * { cursor: row-resize !imp
 .parity-mode .commit-lower.recent-preview-open { max-height: min(420px, 48%, max(80px, calc(100% - 300px))); }
 .parity-mode .recent-resized .commit-lower { flex: 1 1 0; max-height: none; }
 .parity-mode .recent-collapsed .commit-lower { flex: 0 0 33px; max-height: 33px; border-top: 1px solid var(--vscode-panel-border, var(--border-subtle)); }
+@media (max-height: 720px) {
+  /* Give wrapped selection warnings room without sacrificing the draft or
+     overriding a user-sized Recent Commits pane. */
+  .parity-mode .changes-content:has(.commit-selection-hidden):not(.recent-collapsed, .recent-resized) .commit-lower:not(.recent-preview-open) {
+    max-height: min(160px, 24%, max(33px, calc(100% - 300px)));
+  }
+}
+@media (max-height: 600px) {
+  /* At very short heights the form, warnings and checklist no longer all
+     fit. Keep them reachable in one scrollable pane rather than clipping. */
+  .parity-mode .commit-upper:has(.commit-selection-hidden) { overflow-y: auto; }
+  .parity-mode .commit-upper:has(.commit-selection-hidden) .commit-changes-tree { min-height: 48px; }
+  .parity-mode .changes-content:has(.commit-selection-hidden):not(.recent-collapsed, .recent-resized) .commit-lower:not(.recent-preview-open) {
+    max-height: min(clamp(46px, 14%, 84px), max(33px, calc(100% - 300px)));
+  }
+}
 .parity-mode .commit-recent { min-height: 0; display: flex; flex-direction: column; }
 .parity-mode .commit-lower-heading {
   display: flex;
@@ -1736,7 +1783,9 @@ body.commit-zone-resizing, body.commit-zone-resizing * { cursor: row-resize !imp
 .push-commit-dot { width: 5px; height: 5px; align-self: center; border-radius: 50%; background: var(--unpushed-color); }
 .push-review-commit code { color: var(--muted); padding: 0; border: 0; background: transparent; font: 10px var(--vscode-editor-font-family, Consolas, monospace); }
 .push-review-commit > .push-commit-subject { overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; }
-.push-review-dialog .push-review-more { padding: 5px 0 3px 12px; font-size: 10px; }
+.push-review-dialog .push-review-more { margin: 4px 0 2px; padding: 5px 12px; background: transparent; color: var(--vscode-textLink-foreground, var(--accent)); font-size: 11px; cursor: pointer; border-radius: 3px; }
+.push-review-dialog .push-review-more:hover { background: var(--vscode-list-hoverBackground, var(--surface-soft)); }
+.push-review-dialog .push-review-more[aria-disabled="true"] { color: var(--muted); cursor: progress; }
 .push-review-dialog .push-review-warning { display: flex; gap: 6px; margin: 0 0 10px; padding: 8px; background: color-mix(in srgb, var(--warning) 10%, transparent); color: var(--vscode-editorWarning-foreground, var(--warning)); border-radius: 3px; }
 .push-review-warning .codicon { flex: 0 0 13px; font-size: 13px; }
 .push-review-dialog footer { flex: 0 0 auto; display: flex; justify-content: flex-end; gap: 8px; padding: 10px 16px; border-top: 1px solid var(--border-subtle); }
@@ -1768,6 +1817,12 @@ body.commit-zone-resizing, body.commit-zone-resizing * { cursor: row-resize !imp
 .workflow-stash small { display: flex; flex-wrap: wrap; gap: 5px 10px; color: var(--muted); font-size: 10px; }
 .workflow-stash-heading { display: flex; flex-direction: column; gap: 6px; margin: 10px 0; overflow-wrap: anywhere; }
 .workflow-stash-heading small { color: var(--muted); font-size: 10px; }
+.workflow-stash-notice { margin: 8px 0; padding: 6px 8px; border-left: 2px solid var(--vscode-notificationsWarningIcon-foreground, var(--accent)); overflow-wrap: anywhere; }
+.workflow-stash-notice[role="alert"] { border-left-color: var(--vscode-errorForeground, var(--accent)); }
+.workflow-stash-notice strong { font-size: 12px; }
+.workflow-stash-notice p { margin: 2px 0; }
+.workflow-stash-options { margin-top: 8px; }
+.workflow-stash-options [data-action="drop-stash"] { margin-left: 14px; }
 .parity-mode :is(.commit-repository-header, .log-action-toolbar) .worktree-review-trigger {
   flex: 0 0 auto;
   display: inline-flex;

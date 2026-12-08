@@ -23,6 +23,7 @@ export class GitClient {
   private historyCache?: { key: string; commits: CommitSummary[]; hasMore: boolean };
   private recentCache?: { head: string; commits: CommitSummary[] };
   private outgoingCache = new Map<string, Promise<Set<string>>>();
+  private pushReviewRevisions = new WeakMap<PushPreview, string>();
 
   readonly workflows: GitWorkflows;
   constructor(readonly workspaceRoot: string) {
@@ -36,10 +37,10 @@ export class GitClient {
   private async run(
     args: string[],
     maxBuffer = 8 * 1024 * 1024,
-    options: { timeout?: number; env?: NodeJS.ProcessEnv; signal?: AbortSignal } = {}
+    options: { timeout?: number; env?: NodeJS.ProcessEnv; signal?: AbortSignal; input?: string } = {}
   ): Promise<string> {
     try {
-      const result = await execFileAsync('git', args, {
+      const pending = execFileAsync('git', args, {
         cwd: this.workspaceRoot,
         encoding: 'utf8',
         maxBuffer,
@@ -47,7 +48,12 @@ export class GitClient {
         signal: options.signal,
         env: { ...process.env, GIT_OPTIONAL_LOCKS: '0', ...options.env }
       });
-      return result.stdout;
+      if (options.input !== undefined) {
+        // A failed Git process can close its pipe before it reads the input.
+        pending.child.stdin?.on('error', () => {});
+        pending.child.stdin?.end(options.input);
+      }
+      return (await pending).stdout;
     } catch (error) {
       const detail = error as Error & { stderr?: string; stdout?: string; code?: string | number };
       if (detail.name === 'AbortError') throw detail;
@@ -1458,25 +1464,49 @@ Files ignored by Git may not appear in Changes. Back up any such local files bef
       }
     }
     const publish = !upstreamOid;
-    // Cached fetch refs describe this server only when fetch and push URLs agree.
-    const range = publish ? [head, ...(fetchUrl.trim() === urls[0] ? ['--not', `--remotes=${remoteName}`] : [])] : [`${upstreamOid}..${head}`];
-    const [counts, commitsOutput, filesOutput] = await Promise.all([
-      this.run(publish ? ['rev-list', '--count', ...range] : ['rev-list', '--left-right', '--count', `${head}...${upstreamOid}`]),
-      this.run(['log', ...range, '-n', '12', '--format=%H%x1f%s']),
+    // Pin the exclusion OIDs as well as the head. Background fetches must not
+    // change which commits a still-open review can page through.
+    const exclusions = publish && fetchUrl.trim() === urls[0]
+      ? (await this.run(['for-each-ref', '--format=%(objectname)', `refs/remotes/${remoteName}/`])).trim().split('\n').filter(Boolean)
+      : upstreamOid ? [upstreamOid] : [];
+    const input = [head, ...[...new Set(exclusions)].map(oid => `^${oid}`)].join('\n') + '\n';
+    const [counts, commits, filesOutput] = await Promise.all([
+      publish ? this.run(['rev-list', '--count', '--stdin'], undefined, { input })
+        : this.run(['rev-list', '--left-right', '--count', `${head}...${upstreamOid}`]),
+      this.pushReviewLog(input, 0, 12),
       this.run(publish ? ['ls-tree', '-r', '--name-only', '-z', head] : ['diff', '--name-only', '-z', `${upstreamOid}..${head}`])
     ]);
     const [ahead = 0, behind = 0] = counts.trim().split(/\s+/).map(Number);
-    return {
+    const preview = {
       branch, upstream: upstreamOutput.trim() || `${remoteName}/${target.targetBranch}`, upstreamOid,
       remote: remoteName, targetBranch: target.targetBranch, head, publish,
       setUpstream: target.setUpstream || publish || !cachedOid.trim(), destinationId,
-      ahead, behind,
-      commits: commitsOutput.split('\n').filter(Boolean).map((entry) => {
-        const [hash = '', subject = ''] = entry.split('\x1f');
-        return { hash, subject };
-      }),
-      fileCount: filesOutput.split('\0').filter(Boolean).length
+      ahead, behind, commits, fileCount: filesOutput.split('\0').filter(Boolean).length
     };
+    this.pushReviewRevisions.set(preview, input);
+    return preview;
+  }
+
+  private async pushReviewLog(input: string, offset: number, limit: number): Promise<PushPreview['commits']> {
+    const output = await this.run(['log', '--stdin', `--skip=${offset}`, '-n', String(limit), '--format=%H%x1f%s'], undefined, { input });
+    return output.split('\n').filter(Boolean).map((entry) => {
+      const separator = entry.indexOf('\x1f');
+      return { hash: entry.slice(0, separator), subject: entry.slice(separator + 1) };
+    });
+  }
+
+  async pushReviewPage(preview: PushPreview, offset: number): Promise<PushPreview['commits']> {
+    const input = this.pushReviewRevisions.get(preview);
+    if (!input || !Number.isSafeInteger(offset) || offset !== preview.commits.length || offset >= preview.ahead) {
+      throw new Error('This push review is no longer available. Reopen Push to review the destination.');
+    }
+    const limit = Math.min(40, preview.ahead - offset);
+    const commits = await this.pushReviewLog(input, offset, limit);
+    const shown = new Set(preview.commits.map(commit => commit.hash));
+    if (commits.length !== limit || commits.some(commit => shown.has(commit.hash))) {
+      throw new Error('Unable to continue the reviewed range. Reopen Push to refresh the commit list.');
+    }
+    return commits;
   }
 
   async push(expected?: PushPreview): Promise<void> {
