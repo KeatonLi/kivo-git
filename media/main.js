@@ -454,7 +454,7 @@ function restoreRepositoryState(root, state = {}) {
   ui.branchVisibleCounts = { local: BRANCH_PAGE_SIZE, remote: BRANCH_PAGE_SIZE, tags: BRANCH_PAGE_SIZE };
   ui.branchPopupVisibleCounts = { local: BRANCH_PAGE_SIZE, remote: BRANCH_PAGE_SIZE };
   ui.branchPopupRemoteExpanded = false;
-  ui.graphScrollTop = Number(state.graphScrollTop) || 0;
+  queueGraphScroll(Number(state.graphScrollTop) || 0);
   ui.graphViewportWidth = 0;
   ui.graphViewportHeight = 0;
   ui.graphLoadingMore = false;
@@ -527,7 +527,7 @@ function requestHistorySearch(reset = true, delay = 160) {
   }
   if (reset) {
     ui.historySearchLimit = 80;
-    ui.graphScrollTop = 0;
+    queueGraphScroll(0);
     ui.historySearch = undefined;
     ui.graphLoadingMore = false;
   }
@@ -616,7 +616,7 @@ function reconcileHistorySelection() {
 function setHistoryRef(branch) {
   if (ui.graphBranchFilter === branch) return;
   ui.graphBranchFilter = branch;
-  ui.graphScrollTop = 0;
+  queueGraphScroll(0);
   ui.historyRefLoading = true;
   ui.graphLoadingMore = false;
   ui.historyPageBaseline = undefined;
@@ -700,6 +700,14 @@ function graphRenderWindow(commits) {
   return { start, end, topSpacer: offsets[start], bottomSpacer: offsets.at(-1) - offsets[end] };
 }
 
+// Distinguish intentional moves (reset, reveal, re-anchor) from the position
+// cached by scroll events, which can lag behind the live browser viewport.
+let graphScrollTargetPending = false;
+function queueGraphScroll(top) {
+  ui.graphScrollTop = top;
+  graphScrollTargetPending = true;
+}
+
 function restoreGraphScroll(scrollTop) {
   if (!Number.isFinite(scrollTop)) return;
   const list = app.querySelector('[data-graph-list]');
@@ -756,7 +764,7 @@ function syncGraphViewport(list) {
   if (!viewportChanged && !measured) return;
   if (measured) graphOffsetCache = undefined;
   const index = anchor ? commits.findIndex(commit => commit.hash === anchor.key) : -1;
-  ui.graphScrollTop = index >= 0 ? Math.max(0, graphOffsets(commits)[index] - anchor.offset) : list.scrollTop;
+  queueGraphScroll(index >= 0 ? Math.max(0, graphOffsets(commits)[index] - anchor.offset) : list.scrollTop);
   render();
 }
 
@@ -863,7 +871,7 @@ function revealGraphCommit(hash) {
     : rowBottom > viewportBottom
       ? rowBottom - viewportHeight
       : currentTop;
-  ui.graphScrollTop = clamp(nextTop, 0, maximum);
+  queueGraphScroll(clamp(nextTop, 0, maximum));
   return ui.graphScrollTop;
 }
 
@@ -1260,6 +1268,12 @@ function render() {
     bind();
     return;
   }
+  if (surface === 'history' && !graphScrollTargetPending) {
+    const content = app.querySelector('[data-root]');
+    const graph = content?.querySelector('[data-graph-list]');
+    if (graph && content.dataset.root === s.root) ui.graphScrollTop = graph.scrollTop;
+  }
+  graphScrollTargetPending = false;
   const worktreeFocus = document.activeElement;
   const worktreeHadFocus = worktreeFocus?.closest('#worktree-review-dialog');
   patchApp(`
@@ -3916,7 +3930,7 @@ function bind() {
     else if (key === 'path') ui.graphPathFilter = '';
     else return;
     const nextId = (button.nextElementSibling || button.previousElementSibling)?.id;
-    ui.graphScrollTop = 0;
+    queueGraphScroll(0);
     requestHistorySearch();
     if (!historySearchActive()) { reconcileHistorySelection(); render(); }
     persist();
@@ -4827,7 +4841,7 @@ window.addEventListener('message', (event) => {
     ui.historySearch = { key, scopeKey, commits: message.commits, hasMore: message.hasMore };
     if (retainPosition) {
       const index = anchor ? message.commits.findIndex(commit => commit.hash === anchor.key) : -1;
-      ui.graphScrollTop = index < 0 ? position : Math.max(0, graphOffsets(message.commits)[index] - anchor.offset);
+      queueGraphScroll(index < 0 ? position : Math.max(0, graphOffsets(message.commits)[index] - anchor.offset));
     }
     ui.historySearchLoading = false;
     ui.graphLoadingMore = false;
@@ -4886,7 +4900,7 @@ window.addEventListener('message', (event) => {
     ui.graphAuthorFilter = '';
     ui.graphAgeFilter = 'all';
     ui.graphQuery = '';
-    ui.graphScrollTop = 0;
+    queueGraphScroll(0);
     ui.historyRefLoading = true;
     ui.selectedCommitHash = undefined;
     ui.selectedCommitHashes.clear();
@@ -4905,7 +4919,7 @@ window.addEventListener('message', (event) => {
     ui.graphQuery = '';
     ui.graphAuthorFilter = '';
     ui.graphAgeFilter = 'all';
-    ui.graphScrollTop = 0;
+    queueGraphScroll(0);
     ui.historyRefLoading = true;
     ui.selectedCommitHash = undefined;
     ui.selectedCommitHashes.clear();
@@ -4977,7 +4991,7 @@ window.addEventListener('message', (event) => {
       const index = historyAnchor ? commits.findIndex(commit => commit.hash === historyAnchor.key) : -1;
       // A fast scrollbar jump can outrun the mounted rows; keep the live offset
       // instead of anchoring to a row that was never visible.
-      ui.graphScrollTop = index >= 0 ? Math.max(0, graphOffsets(commits)[index] - historyAnchor.offset) : readingScrollTop;
+      queueGraphScroll(index >= 0 ? Math.max(0, graphOffsets(commits)[index] - historyAnchor.offset) : readingScrollTop);
     }
     if (ui.pushReview) {
       const p = ui.pushReview.preview;
