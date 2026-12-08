@@ -97,8 +97,8 @@ export async function verifyHistorySelection(page, openSurface) {
       }
     }],
     ['two graph commits open a pinned, swappable, read-only comparison and return to the same selection', async () => {
-      await openSurface('surface=history');
       await page.setViewportSize({ width: 1100, height: 550 });
+      await openSurface('surface=history');
       await page.evaluate(() => {
         const oid = index => (index + 10000).toString(16).padStart(40, '0');
         const sample = fixture.commits[1];
@@ -107,14 +107,24 @@ export async function verifyHistorySelection(page, openSurface) {
         fixture.headOid = fixture.commits[0].hash;
         fixture.commitsHasMore = false;
         emit({ type: 'snapshot', payload: fixture });
-        document.querySelector('[data-graph-list]').scrollTop = 310;
       });
+      const graph = page.locator('[data-graph-list][aria-setsize="40"]');
+      await graph.waitFor();
+      const position = await graph.evaluate(list => {
+        list.scrollTop = 310;
+        const before = list.scrollTop;
+        // Force an unrelated host update before Chromium dispatches its scroll event.
+        emit({ type: 'syncStatus', phase: 'idle' });
+        return { before, after: list.scrollTop };
+      });
+      assert.ok(position.before > 0, 'The graph can scroll before opening comparison.');
+      assert.equal(position.after, position.before, 'A host update before the scroll event must not rewind the graph.');
       const eligible = await page.waitForFunction(() => {
         const bounds = document.querySelector('[data-graph-list]').getBoundingClientRect();
         const visible = [...document.querySelectorAll('[data-commit]')].filter(item => {
           const row = item.getBoundingClientRect();
           return row.top >= bounds.top && row.bottom <= bounds.bottom;
-        }).slice(0, 2).map(item => item.dataset.commit);
+        }).slice(1, 3).map(item => item.dataset.commit);
         return visible.length === 2 ? visible : false;
       });
       const [first, second] = await eligible.jsonValue();
@@ -123,9 +133,9 @@ export async function verifyHistorySelection(page, openSurface) {
       await row(page, second).click({ modifiers: ['Control'] });
       const compare = page.getByRole('menuitem', { name: 'Compare Commits…' });
       const readTop = () => page.locator('[data-graph-list]').evaluate(list => list.scrollTop);
-      await row(page, second).press('Shift+F10');
+      await page.keyboard.press('Shift+F10');
       const scrollTop = await readTop();
-      assert.ok(scrollTop > 0, 'The graph is already scrolled when comparison opens.');
+      assert.equal(scrollTop, position.before, 'Selecting commits and opening the menu preserves the scroll position.');
       await compare.click();
       const dialog = page.getByRole('dialog', { name: 'Compare commits' });
       const ids = () => dialog.locator('.commit-comparison-endpoint code').evaluateAll(items => items.map(item => item.title));

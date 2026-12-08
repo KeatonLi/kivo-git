@@ -174,7 +174,7 @@ export async function verifyExperienceRegressions(page, openSurface) {
       assert.equal(await details.locator('.commit-detail-meta code').getAttribute('title'), hash);
       assert.equal(await details.getByRole('region', { name: 'Changed Files' }).count(), 1);
       const fileRow = details.locator(`[data-commit-file="${file}"]`);
-      assert.equal(await fileRow.getAttribute('title'), `Open diff for ${file}`);
+      assert.equal(await fileRow.getAttribute('title'), `Preview diff for ${file} · Enter or double-click to pin`);
       assert.equal(await details.locator('.commit-file-folder').getAttribute('title'), `src/${namespace}`);
       assert.ok(await fileRow.locator('.commit-file-name').evaluate(element => element.scrollWidth <= element.clientWidth + 1));
       await fileRow.press('Enter');

@@ -176,6 +176,7 @@ let lastSnapshot = '';
 let historySearchTimer;
 let previewTimer;
 let diffReturn;
+let historyDiffContext;
 let commitDetailTimer;
 let dragAvatar;
 let activeLogResize;
@@ -453,7 +454,7 @@ function restoreRepositoryState(root, state = {}) {
   ui.branchVisibleCounts = { local: BRANCH_PAGE_SIZE, remote: BRANCH_PAGE_SIZE, tags: BRANCH_PAGE_SIZE };
   ui.branchPopupVisibleCounts = { local: BRANCH_PAGE_SIZE, remote: BRANCH_PAGE_SIZE };
   ui.branchPopupRemoteExpanded = false;
-  ui.graphScrollTop = Number(state.graphScrollTop) || 0;
+  queueGraphScroll(Number(state.graphScrollTop) || 0);
   ui.graphViewportWidth = 0;
   ui.graphViewportHeight = 0;
   ui.graphLoadingMore = false;
@@ -526,7 +527,7 @@ function requestHistorySearch(reset = true, delay = 160) {
   }
   if (reset) {
     ui.historySearchLimit = 80;
-    ui.graphScrollTop = 0;
+    queueGraphScroll(0);
     ui.historySearch = undefined;
     ui.graphLoadingMore = false;
   }
@@ -615,7 +616,7 @@ function reconcileHistorySelection() {
 function setHistoryRef(branch) {
   if (ui.graphBranchFilter === branch) return;
   ui.graphBranchFilter = branch;
-  ui.graphScrollTop = 0;
+  queueGraphScroll(0);
   ui.historyRefLoading = true;
   ui.graphLoadingMore = false;
   ui.historyPageBaseline = undefined;
@@ -699,6 +700,14 @@ function graphRenderWindow(commits) {
   return { start, end, topSpacer: offsets[start], bottomSpacer: offsets.at(-1) - offsets[end] };
 }
 
+// Distinguish intentional moves (reset, reveal, re-anchor) from the position
+// cached by scroll events, which can lag behind the live browser viewport.
+let graphScrollTargetPending = false;
+function queueGraphScroll(top) {
+  ui.graphScrollTop = top;
+  graphScrollTargetPending = true;
+}
+
 function restoreGraphScroll(scrollTop) {
   if (!Number.isFinite(scrollTop)) return;
   const list = app.querySelector('[data-graph-list]');
@@ -755,7 +764,7 @@ function syncGraphViewport(list) {
   if (!viewportChanged && !measured) return;
   if (measured) graphOffsetCache = undefined;
   const index = anchor ? commits.findIndex(commit => commit.hash === anchor.key) : -1;
-  ui.graphScrollTop = index >= 0 ? Math.max(0, graphOffsets(commits)[index] - anchor.offset) : list.scrollTop;
+  queueGraphScroll(index >= 0 ? Math.max(0, graphOffsets(commits)[index] - anchor.offset) : list.scrollTop);
   render();
 }
 
@@ -862,7 +871,7 @@ function revealGraphCommit(hash) {
     : rowBottom > viewportBottom
       ? rowBottom - viewportHeight
       : currentTop;
-  ui.graphScrollTop = clamp(nextTop, 0, maximum);
+  queueGraphScroll(clamp(nextTop, 0, maximum));
   return ui.graphScrollTop;
 }
 
@@ -1248,11 +1257,23 @@ function renderOperationFailure() {
 
 function render() {
   const s = ui.snapshot;
+  if (surface === 'history') {
+    const context = s && ui.selectedCommitHash && !ui.historyFocusMode && !ui.workflow && !ui.pushReview && !ui.worktreeReview
+      ? JSON.stringify([s.root, ui.selectedCommitHash]) : undefined;
+    if (historyDiffContext !== undefined && historyDiffContext !== context) post('cancelHistoryDiff');
+    historyDiffContext = context;
+  }
   if (!s) {
     app.innerHTML = ui.repositoryLoading ? renderRepositoryLoading() : renderRepositoryEmpty();
     bind();
     return;
   }
+  if (surface === 'history' && !graphScrollTargetPending) {
+    const content = app.querySelector('[data-root]');
+    const graph = content?.querySelector('[data-graph-list]');
+    if (graph && content.dataset.root === s.root) ui.graphScrollTop = graph.scrollTop;
+  }
+  graphScrollTargetPending = false;
   const worktreeFocus = document.activeElement;
   const worktreeHadFocus = worktreeFocus?.closest('#worktree-review-dialog');
   patchApp(`
@@ -2379,7 +2400,7 @@ function renderCommitFileTree(node, reading, depth = 0, parentPath = '') {
     const current = file.path === reading.path;
     const tabStop = current || (!reading.path && !reading.firstSeen);
     reading.firstSeen = true;
-    return `<button class="commit-file tree-file" style="--tree-indent:${indent}px" tabindex="${tabStop ? 0 : -1}" ${current ? 'aria-current="true"' : ''} data-commit-file="${escapeHtml(file.path)}" data-commit-kind="${escapeHtml(file.status)}" data-commit-original="${escapeHtml(file.originalPath || '')}" title="Open diff for ${escapeHtml(file.path)}">${renderFileTypeIcon(file, ui.commitDetails?.fileIcons)}<span class="commit-file-name">${escapeHtml(file.leaf)}</span><span class="status ${kind}">${escapeHtml(file.status)}</span></button>`;
+    return `<button class="commit-file tree-file" style="--tree-indent:${indent}px" tabindex="${tabStop ? 0 : -1}" ${current ? 'aria-current="true"' : ''} data-commit-file="${escapeHtml(file.path)}" data-commit-kind="${escapeHtml(file.status)}" data-commit-original="${escapeHtml(file.originalPath || '')}" title="Preview diff for ${escapeHtml(file.path)} · Enter or double-click to pin">${renderFileTypeIcon(file, ui.commitDetails?.fileIcons)}<span class="commit-file-name">${escapeHtml(file.leaf)}</span><span class="status ${kind}">${escapeHtml(file.status)}</span></button>`;
   }).join('')}`;
 }
 
@@ -3765,19 +3786,18 @@ function bind() {
     const target = commits[Math.max(0, Math.min(commits.length - 1, next))];
     if (target && target.hash !== event.currentTarget.dataset.commit) selectCommit(target.hash, { focus: true, immediate: false, range: event.shiftKey, toggle: event.shiftKey && (event.ctrlKey || event.metaKey) });
   });
-  once('[data-commit-file]', 'click', (event) => {
-    const button = event.currentTarget;
-    if (!ui.selectedCommitHash) return;
+  const requestHistoryDiff = (button, preview) => {
+    const root = ui.snapshot?.root, hash = ui.selectedCommitHash, path = button.dataset.commitFile;
+    if (!root || !hash || !path) return;
     button.focus({ preventScroll: true });
     rememberHistoryFile(button);
-    rememberDiffReturn('data-commit-file', button.dataset.commitFile, ui.selectedCommitHash);
-    post('openCommitDiff', {
-      hash: ui.selectedCommitHash,
-      path: button.dataset.commitFile,
-      originalPath: button.dataset.commitOriginal || undefined,
-      kind: button.dataset.commitKind
-    });
+    if (!preview) rememberDiffReturn('data-commit-file', path, hash);
+    post('openCommitDiff', { root, hash, path, preview });
+  };
+  once('[data-commit-file]', 'click', (event) => {
+    if (event.detail <= 1) requestHistoryDiff(event.currentTarget, event.detail !== 0);
   });
+  once('[data-commit-file]', 'dblclick', event => requestHistoryDiff(event.currentTarget, false));
   once('[data-commit-file]', 'focus', event => rememberHistoryFile(event.currentTarget));
   once('[data-commit-file]', 'keydown', (event) => {
     if (event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
@@ -3787,7 +3807,11 @@ function bind() {
     const next = event.key === 'Home' ? 0 : event.key === 'End' ? files.length - 1
       : current + (event.key === 'ArrowDown' ? 1 : -1);
     event.preventDefault();
-    files[clamp(next, 0, files.length - 1)]?.focus();
+    const target = files[clamp(next, 0, files.length - 1)];
+    if (target && target !== event.currentTarget) {
+      target.focus();
+      requestHistoryDiff(target, true);
+    }
   });
   once('.history-actions-overflow', 'keydown', (event) => {
     if (event.defaultPrevented || event.isComposing) return;
@@ -3906,7 +3930,7 @@ function bind() {
     else if (key === 'path') ui.graphPathFilter = '';
     else return;
     const nextId = (button.nextElementSibling || button.previousElementSibling)?.id;
-    ui.graphScrollTop = 0;
+    queueGraphScroll(0);
     requestHistorySearch();
     if (!historySearchActive()) { reconcileHistorySelection(); render(); }
     persist();
@@ -4817,7 +4841,7 @@ window.addEventListener('message', (event) => {
     ui.historySearch = { key, scopeKey, commits: message.commits, hasMore: message.hasMore };
     if (retainPosition) {
       const index = anchor ? message.commits.findIndex(commit => commit.hash === anchor.key) : -1;
-      ui.graphScrollTop = index < 0 ? position : Math.max(0, graphOffsets(message.commits)[index] - anchor.offset);
+      queueGraphScroll(index < 0 ? position : Math.max(0, graphOffsets(message.commits)[index] - anchor.offset));
     }
     ui.historySearchLoading = false;
     ui.graphLoadingMore = false;
@@ -4876,7 +4900,7 @@ window.addEventListener('message', (event) => {
     ui.graphAuthorFilter = '';
     ui.graphAgeFilter = 'all';
     ui.graphQuery = '';
-    ui.graphScrollTop = 0;
+    queueGraphScroll(0);
     ui.historyRefLoading = true;
     ui.selectedCommitHash = undefined;
     ui.selectedCommitHashes.clear();
@@ -4895,7 +4919,7 @@ window.addEventListener('message', (event) => {
     ui.graphQuery = '';
     ui.graphAuthorFilter = '';
     ui.graphAgeFilter = 'all';
-    ui.graphScrollTop = 0;
+    queueGraphScroll(0);
     ui.historyRefLoading = true;
     ui.selectedCommitHash = undefined;
     ui.selectedCommitHashes.clear();
@@ -4967,7 +4991,7 @@ window.addEventListener('message', (event) => {
       const index = historyAnchor ? commits.findIndex(commit => commit.hash === historyAnchor.key) : -1;
       // A fast scrollbar jump can outrun the mounted rows; keep the live offset
       // instead of anchoring to a row that was never visible.
-      ui.graphScrollTop = index >= 0 ? Math.max(0, graphOffsets(commits)[index] - historyAnchor.offset) : readingScrollTop;
+      queueGraphScroll(index >= 0 ? Math.max(0, graphOffsets(commits)[index] - historyAnchor.offset) : readingScrollTop);
     }
     if (ui.pushReview) {
       const p = ui.pushReview.preview;

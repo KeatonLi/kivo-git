@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.8.0 - 2026-12-08
+
+- Compare any two commits in History without checking out either one. Swap sides, open native file diffs, and return to the same selection and scroll position.
+- Browse Changed Files in one reusable VS Code Diff preview. Press Enter or double-click to keep a diff open.
+- Keep History visible through fast scrolling and host updates. Browse longer histories with less data loaded per page, and retry failed pagination without losing the existing list.
+- Wait for East Asian input composition to finish before searching, and keep your place when unrelated repository updates arrive.
+- Keep the right-hand splitter under the pointer, even in short History panels.
+
 ## 0.7.3 - 2026-12-08
 
 - Make the divider between commit details and changed files easier to grab, and keep it under the pointer without jumping when a drag starts.

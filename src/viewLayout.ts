@@ -77,6 +77,7 @@ const messagesBySurface: Record<KivoSurface, ReadonlySet<string>> = {
     'setHistoryRef',
     'commitDetails',
     'openCommitDiff',
+    'cancelHistoryDiff',
     'showChanges',
     'mergeBranch',
     'updateBranch',
