@@ -330,6 +330,7 @@ body.commit-panel-resizing * { cursor: row-resize !important; user-select: none;
 .commit-files-panel { flex: 1 1 auto; min-height: 110px; overflow: auto; padding: 8px 10px 10px; border-bottom: 1px solid var(--vscode-panel-border); }
 .commit-detail-splitter,
 .commit-panel-splitter { position: relative; flex: 0 0 6px; min-height: 6px; cursor: row-resize; touch-action: none; z-index: 3; }
+.commit-detail-splitter { flex-basis: 12px; min-height: 12px; }
 .commit-detail-splitter::after,
 .commit-panel-splitter::after { content: ''; position: absolute; inset: 2px 0 auto; height: 1px; background: var(--vscode-panel-border, var(--border-subtle)); transition: background 100ms ease, height 100ms ease, box-shadow 100ms ease; }
 .commit-detail-splitter:hover::after,
@@ -338,6 +339,10 @@ body.commit-panel-resizing * { cursor: row-resize !important; user-select: none;
 .commit-panel-splitter:focus-visible::after,
 body.commit-detail-resizing .commit-detail-splitter::after,
 body.commit-panel-resizing .commit-panel-splitter::after { top: 1px; height: 3px; background: var(--vscode-focusBorder, var(--accent)); }
+.commit-detail-splitter::after,
+.commit-detail-splitter:hover::after,
+.commit-detail-splitter:focus-visible::after,
+body.commit-detail-resizing .commit-detail-splitter::after { top: 50%; transform: translateY(-50%); }
 .commit-metadata { flex: 0 0 var(--commit-metadata-height, 180px); min-height: 0; max-height: none; overflow: auto; padding: 9px 10px 11px; }
 .details-section-heading { display: flex; align-items: center; justify-content: space-between; min-height: 24px; color: var(--vscode-foreground); font-size: 11px; font-weight: 600; }
 .details-count { color: var(--muted); font-size: 10px; font-weight: 400; }
