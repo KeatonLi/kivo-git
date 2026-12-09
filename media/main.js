@@ -1237,18 +1237,20 @@ function renderOperationFailure() {
   const failure = ui.failure;
   if (!failure || failure.root !== ui.snapshot?.root) return '';
   const text = worktreeText;
-  const labels = { openWorktree: text('Open worktree', '打开工作树'), reviewWorktree: text('Review delivery', '审阅交付'), stashes: text('View saved changes', '查看已保存改动'), changes: text('Open Changes', '查看改动'), details: text('View log', '查看日志'), copy: text('Copy details', '复制详情'), refresh: text('Refresh', '刷新'), retryFetch: text('Fetch remotes', '抓取远程更新'), setUpstream: text('Choose upstream', '选择上游'), viewBranch: text('View branch history', '查看分支历史') };
+  const labels = { openWorktree: text('Open worktree', '打开工作树'), reviewWorktree: text('Review delivery', '审阅交付'), stashes: text('View saved changes', '查看已保存改动'), changes: text('Open Changes', '查看改动'), details: text('View log', '查看日志'), copy: text('Copy details', '复制详情'), refresh: text('Refresh', '刷新'), retryFetch: text('Fetch remotes', '抓取远程更新'), setUpstream: text('Choose upstream', '选择上游'), viewBranch: text('View branch history', '查看分支历史'), retryCheckout: text('Retry switch', '重试切换') };
   const sync = failure.sync;
   const remainder = failure.stashRemainder;
+  const blockers = failure.checkoutBlockers;
   const stage = !sync ? '' : sync.fetched ? text('Fetch completed', '抓取已完成') : sync.phase === 'fetch' ? text('Fetch did not complete', '抓取未完成') : sync.phase === 'preflight' ? text('Blocked before fetch', '抓取前已拦截') : text('Integration stopped', '整合已停止');
   return `<section class="operation-failure" role="region" aria-live="polite" aria-label="Last Git operation issue" data-failure-id="${failure.id}">
     <div class="operation-failure-heading"><strong>${icon('warning')}${escapeHtml(failure.title)}</strong><button class="icon-button" data-operation-recovery="dismiss" aria-label="Dismiss operation issue" title="Dismiss">${icon('close')}</button></div>
-    ${stage || failure.targetBranch ? `<div class="operation-failure-context">${stage ? `<span class="operation-failure-stage">${stage}</span>` : ''}${failure.targetBranch ? `<code title="${escapeHtml(failure.targetBranch)}">${escapeHtml(failure.targetBranch)}</code>` : ''}${failure.upstream ? `<span title="${escapeHtml(failure.upstream)}">↔ ${escapeHtml(failure.upstream)}</span>` : ''}</div>` : ''}
+    ${stage || failure.targetBranch ? `<div class="operation-failure-context">${stage ? `<span class="operation-failure-stage">${stage}</span>` : ''}${failure.targetBranch ? `${failure.kind === 'checkout' ? `<span>${text('Target branch:', '目标分支：')}</span>` : ''}<code title="${escapeHtml(failure.targetBranch)}">${escapeHtml(failure.targetBranch)}</code>` : ''}${failure.upstream ? `<span title="${escapeHtml(failure.upstream)}">↔ ${escapeHtml(failure.upstream)}</span>` : ''}</div>` : ''}
     ${Number.isInteger(sync?.ahead) && Number.isInteger(sync?.behind) ? `<p>${text(`${sync.ahead} ahead · ${sync.behind} behind`, `领先 ${sync.ahead} · 落后 ${sync.behind}`)}</p>` : ''}
     ${failure.explanation ? `<p class="operation-failure-help">${escapeHtml(failure.explanation)}</p>` : ''}
     ${failure.worktreePath ? `<p class="operation-failure-path" title="${escapeHtml(failure.worktreePath)}">${escapeHtml(failure.worktreePath)}</p>` : ''}
     ${failure.actualBranch ? `<p>Current checkout: ${escapeHtml(failure.actualBranch)}</p>` : ''}
     ${failure.stashHash ? `<p>Saved changes: <code>${escapeHtml(failure.stashHash.slice(0, 8))}</code> · The saved copy is kept.</p>` : ''}
+    ${blockers?.count ? `<p class="operation-failure-blockers">${text('Blocking files', '阻止切换的文件')} (${blockers.count}): ${blockers.preview.map(path => `<code title="${escapeHtml(path)}">${escapeHtml(path)}</code>`).join(' · ')}${blockers.count > blockers.preview.length ? ' …' : ''}</p>` : ''}
     <div class="operation-recovery-actions">${failure.actions.filter(action => labels[action]).map(action => `<button data-operation-recovery="${action}" ${ui.busy ? 'disabled' : ''}>${labels[action]}</button>`).join('')}</div>
     ${remainder?.count ? `<p class="operation-failure-remaining">${text('Still in the working tree', '仍在工作区')} (${remainder.count}): ${remainder.preview.map(change => `<code>${escapeHtml(`${change.indexStatus}${change.workingTreeStatus} ${change.path}`)}</code>`).join(' · ')}${remainder.count > remainder.preview.length ? ' …' : ''}</p>` : ''}
     <details><summary>Git details</summary><pre>${escapeHtml(failure.details)}</pre></details>
@@ -1275,6 +1277,7 @@ function render() {
   }
   graphScrollTargetPending = false;
   const worktreeFocus = document.activeElement;
+  const switchHadFocus = worktreeFocus?.id === 'kivo-switch-viewed-branch';
   const worktreeHadFocus = worktreeFocus?.closest('#worktree-review-dialog');
   patchApp(`
     <section class="content ${surface}-content ${surface === 'changes' && ui.commitZoneResized && !ui.recentCommitsCollapsed ? 'recent-resized' : ''} ${surface === 'changes' && ui.recentCommitsCollapsed ? 'recent-collapsed' : ''}" data-root="${escapeHtml(s.root)}" aria-busy="${ui.busy}" ${ui.commitReviewOpen || ui.pushReview || ui.workflow || ui.worktreeReview ? 'inert' : ''}>
@@ -1288,6 +1291,9 @@ function render() {
     ${ui.workflow ? renderWorkflow(s) : ''}
     ${ui.worktreeReview ? renderWorktreeReview(s) : ''}
   `);
+  if (switchHadFocus && document.activeElement === document.body && !app.querySelector('#kivo-switch-viewed-branch')) {
+    app.querySelector('#kivo-history-filter-ref')?.focus({ preventScroll: true });
+  }
   if (worktreeHadFocus && ui.worktreeReview && document.activeElement === document.body) {
     const fallback = {
       'worktree-review-load-more': '#worktree-review-commit-count',
@@ -2680,6 +2686,9 @@ function renderLogFilterBar(s, commits) {
     const remove = text(`Remove ${label.toLowerCase()} filter: ${value}`, `移除${label}筛选：${value}`);
     return `<button type="button" id="kivo-active-history-filter-${key}" data-history-filter="${key}" aria-label="${escapeHtml(remove)}" title="${escapeHtml(remove)}"><span>${label}: ${escapeHtml(value)}</span>${icon('close')}</button>`;
   }).join('')}</div>` : '';
+  const viewedBranch = ref && s.branches.find(branch => branch.name === ref && !branch.current);
+  const switchLabel = viewedBranch?.worktreePath ? text('Open worktree', '打开工作树') : text('Switch to branch', '切换到此分支');
+  const viewedAction = viewedBranch ? `<div class="history-viewed-branch"><span title="${escapeHtml(viewing)}">${text('Viewing history:', '正在查看历史：')} <strong>${escapeHtml(viewing)}</strong></span><button type="button" id="kivo-switch-viewed-branch" data-switch-viewed-branch class="text-button" aria-label="${escapeHtml(`${switchLabel}: ${viewing}`)}" ${ui.busy ? 'disabled' : ''}>${switchLabel}</button></div>` : '';
   return `<div class="log-filter-bar" lang="${zh ? 'zh' : 'en'}">${scope}<div class="graph-toolbar-head">
     <label class="graph-search log-search" title="${text('Search commits by text or hash', '按文本或哈希搜索提交')}">${icon('search')}<input id="graph-search" aria-label="${text('Search by text or hash', '按文本或哈希搜索')}" placeholder="${text('Search commits', '搜索提交或哈希')}" value="${escapeHtml(ui.graphQuery)}"></label>
     <select id="kivo-history-filter-ref" class="history-ref-select" data-graph-filter="branch" aria-label="${text('Filter by branch or tag', '按分支或标签筛选')}" title="${escapeHtml(ref || allRefs)}"><option value="" ${ref ? '' : 'selected'}>${allRefs}</option>${branchOptions.map((branch) => `<option value="${escapeHtml(branch)}" ${ref === branch ? 'selected' : ''}>${escapeHtml(branch)}</option>`).join('')}</select>
@@ -2696,7 +2705,7 @@ function renderLogFilterBar(s, commits) {
       </div>
     </div>
     <span class="log-result-count" aria-live="polite" title="${countLabel}">${countLabel}</span>${historySearchActive() && ui.historySearchError && commits.length ? `<button type="button" class="text-button" data-action="retry-history-search" title="${escapeHtml(ui.historySearchError)}">${text('Retry search', '重试搜索')}</button>` : ''}
-  </div>${chips}</div>`;
+  </div>${viewedAction}${chips}</div>`;
 }
 
 function positionHistoryFilters() {
@@ -3947,6 +3956,13 @@ function bind() {
     persist();
     requestHistorySearch();
     if (!historySearchActive()) { reconcileHistorySelection(); render(); }
+  });
+  once('[data-switch-viewed-branch]', 'click', () => {
+    if (ui.busy) return;
+    const branch = ui.snapshot?.branches.find(item => item.name === ui.graphBranchFilter && !item.current);
+    if (!branch) return;
+    if (branch.worktreePath) post('openWorktree', { root: ui.snapshot.root, branch: branch.name });
+    else post('checkout', { branch: branch.name, remote: branch.remote });
   });
   once('[data-log-branch]', 'click', (event) => {
     setHistoryRef(event.currentTarget.dataset.logBranch || '');

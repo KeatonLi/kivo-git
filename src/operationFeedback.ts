@@ -3,7 +3,7 @@ import { CheckoutError, GitCommandError, WorktreeCreationError, WorktreeRemovalE
 import type { OccupiedWorktree, RemainingChange } from './git/checkout';
 import { SyncError } from './git/syncRecovery';
 
-export type RecoveryAction = 'openWorktree' | 'reviewWorktree' | 'stashes' | 'changes' | 'details' | 'copy' | 'refresh' | 'retryFetch' | 'setUpstream' | 'viewBranch';
+export type RecoveryAction = 'openWorktree' | 'reviewWorktree' | 'stashes' | 'changes' | 'details' | 'copy' | 'refresh' | 'retryFetch' | 'setUpstream' | 'viewBranch' | 'retryCheckout';
 export interface OperationFailure {
   id: number;
   root: string;
@@ -18,6 +18,8 @@ export interface OperationFailure {
   upstream?: string;
   explanation?: string;
   occupiedWorktree?: OccupiedWorktree;
+  checkoutBlockers?: { count: number; preview: string[] };
+  retryCheckout?: { branch: string; remote: boolean };
   stashRemainder?: { count: number; preview: RemainingChange[] };
   sync?: { code: SyncError['code']; phase: SyncError['phase']; fetched: boolean; ahead?: number; behind?: number };
 }
@@ -60,10 +62,11 @@ export function operationFailure(error: unknown, context: { id: number; root: st
   const message = error instanceof Error ? error.message : String(error);
   const removalState = removal?.actual;
   const remainder = issue?.code === 'stash-incomplete' ? issue.remainingChanges : undefined;
-  const safeRemainder = (limit: number) => remainder?.slice(0, limit).map(change => {
-    const safePath = redactGitDetail(change.path).replace(/[\u0000-\u001f\u007f]/g, char => JSON.stringify(char).slice(1, -1));
-    return { ...change, path: safePath.length > 240 ? `${safePath.slice(0, 239)}…` : safePath };
-  }) ?? [];
+  const safePath = (path: string) => {
+    const clean = redactGitDetail(path).replace(/[\u0000-\u001f\u007f]/g, char => JSON.stringify(char).slice(1, -1));
+    return clean.length > 240 ? `${clean.slice(0, 239)}…` : clean;
+  };
+  const safeRemainder = (limit: number) => remainder?.slice(0, limit).map(change => ({ ...change, path: safePath(change.path) })) ?? [];
   let details = issue?.details || message;
   if (remainder) {
     const files = safeRemainder(20);
@@ -108,6 +111,12 @@ export function operationFailure(error: unknown, context: { id: number; root: st
       ? 'The current window stays on its branch. Open the other worktree to continue, or review its changes here.'
       : 'Git still has this worktree registered, but Kivo cannot open it. Check whether the directory was moved or disconnected, then refresh. Kivo will not remove it.',
     actions: [] as RecoveryAction[]
+  } : issue?.code === 'changes-blocked' ? {
+    explanation: 'Review or save the blocking files before retrying. An ignored file may not appear in Changes; back it up safely before switching.',
+    actions: [] as RecoveryAction[]
+  } : issue?.code === 'operation-in-progress' ? {
+    explanation: 'Open Changes to finish or abort the active Git operation, then try the switch again.',
+    actions: [] as RecoveryAction[]
   } : undefined;
   const actions: RecoveryAction[] = [];
   if (worktreePath && (!occupiedWorktree || occupiedWorktree.status === 'live')) actions.push('openWorktree');
@@ -115,6 +124,7 @@ export function operationFailure(error: unknown, context: { id: number; root: st
   if (guidance) actions.push(...guidance.actions);
   if (issue?.stashHash) actions.push('stashes');
   if (issue?.code === 'changes-blocked' || issue?.code === 'operation-in-progress') actions.push('changes');
+  if (issue?.retryCheckout) actions.push('retryCheckout');
   actions.push('details', 'copy', 'refresh');
   return { ...context, title: redactGitDetail(issue ? message : (message.split('\n')[0] || '')).slice(0, 320), details: redactGitDetail(details), actions,
     ...(worktreePath ? { worktreePath } : {}),
@@ -124,6 +134,8 @@ export function operationFailure(error: unknown, context: { id: number; root: st
     ...(guidance ? { explanation: guidance.explanation } : {}),
     ...(sync ? { sync: { code: sync.code, phase: sync.phase, fetched: sync.fetched, ahead: sync.ahead, behind: sync.behind } } : {}),
     ...(remainder ? { stashRemainder: { count: remainder.length, preview: safeRemainder(3) } } : {}),
+    ...(issue?.blockingPaths?.length ? { checkoutBlockers: { count: issue.blockingPaths.length, preview: issue.blockingPaths.slice(0, 3).map(safePath) } } : {}),
+    ...(issue?.retryCheckout ? { retryCheckout: issue.retryCheckout } : {}),
     ...(issue?.stashHash ? { stashHash: issue.stashHash } : {}),
     ...(issue?.actualBranch ? { actualBranch: issue.actualBranch } : {}) };
 }

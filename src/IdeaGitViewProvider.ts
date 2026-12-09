@@ -1231,20 +1231,52 @@ export class IdeaGitViewProvider implements vscode.WebviewViewProvider, vscode.T
   }
 
   private async checkoutWithReview(client: GitClient, surface: KivoSurface, branch: string, remote: boolean): Promise<void> {
-    await client.checkCheckout(branch, remote);
-    const snapshot = await client.snapshot(5);
-    if (snapshot.operation) throw new Error('Finish the current Git operation or conflicts before switching branches.');
-    let stashFirst = false;
-    if (snapshot.changes.length) {
-      const choice = await vscode.window.showQuickPick([
-        { label: 'Stash and Switch', description: `Save ${snapshot.changes.length} changed files, including untracked files; keep ignored files` },
-        { label: 'Switch with Changes', description: 'Carry changes over; Git refuses if they would be overwritten' }
-      ], { title: `Switch to ${branch}`, placeHolder: 'Keep your current work before switching branches' });
-      if (!choice || this.selectedWorkspace()?.uri.fsPath !== client.workspaceRoot) return;
-      stashFirst = choice.label === 'Stash and Switch';
+    const root = client.workspaceRoot;
+    const annotate = (error: unknown, actualBranch?: string) => {
+      if (error instanceof CheckoutError) {
+        error.actualBranch ??= actualBranch;
+        error.targetBranch ??= branch;
+        if (error.actualBranch && ['changes-blocked', 'operation-in-progress', 'stash-incomplete'].includes(error.code)) {
+          error.retryCheckout = { branch, remote };
+        }
+      }
+      return error;
+    };
+    try {
+      await client.checkCheckout(branch, remote);
+      const snapshot = await client.snapshot(5);
+      if (snapshot.operation) throw new CheckoutError('operation-in-progress', 'Finish the current Git operation or conflicts before switching branches.');
+      let stashFirst = false;
+      if (snapshot.changes.length) {
+        const choice = await vscode.window.showQuickPick([
+          { label: 'Stash and Switch', description: `Save ${snapshot.changes.length} changed files, including untracked files; keep ignored files` },
+          { label: 'Switch with Changes', description: 'Carry changes over; Git refuses if they would be overwritten' }
+        ], { title: `Switch to ${branch}`, placeHolder: 'Keep your current work before switching branches', ignoreFocusOut: true });
+        if (this.selectedWorkspace()?.uri.fsPath !== root) return;
+        if (!choice) {
+          await this.postToView(surface, { type: 'notice', phase: 'success', message: 'Switch canceled. Git did not change branches.' });
+          return;
+        }
+        stashFirst = choice.label === 'Stash and Switch';
+      }
+      if (this.selectedWorkspace()?.uri.fsPath !== root) return;
+      const previous = this.operationFailures.get(root);
+      const ok = await this.operation('checkout', `Switching to ${branch}…`, async () => {
+        try {
+          if (stashFirst) await client.stashAndCheckout(branch, remote);
+          else await client.checkout(branch, remote);
+        } catch (error) {
+          throw annotate(error);
+        }
+      }, `Switched to ${branch}${stashFirst ? '; changes saved in Stashes' : ''}`, false, surface);
+      if (ok && previous?.kind === 'checkout' && this.operationFailures.get(root) === previous) {
+        this.operationFailures.delete(root);
+        await this.postToReadyViews({ type: 'operationFailure', root, id: previous.id, failure: null });
+      }
+    } catch (error) {
+      const actual = await client.getBranches().then(branches => branches.find(item => item.current)?.name).catch(() => undefined);
+      await this.recordOperationFailure(annotate(error, actual), root, 'checkout', ++this.operationId);
     }
-    if (this.selectedWorkspace()?.uri.fsPath !== client.workspaceRoot) return;
-    await this.operation('checkout', `Switching to ${branch}…`, () => stashFirst ? client.stashAndCheckout(branch, remote) : client.checkout(branch, remote), `Switched to ${branch}${stashFirst ? '; changes saved in Stashes' : ''}`, false, surface);
   }
 
   private async createChangelist(client: GitClient): Promise<void> {
@@ -1787,6 +1819,18 @@ export class IdeaGitViewProvider implements vscode.WebviewViewProvider, vscode.T
     if (message.action === 'changes') await this.showChanges();
     if (message.action === 'stashes' && failure.stashHash) await this.postToView(surface, { type: 'openSavedStash', root: failure.root, hash: failure.stashHash });
     if (this.operationRunning || this.selectedWorkspace()?.uri.fsPath !== client.workspaceRoot) return;
+    if (message.action === 'retryCheckout' && failure.retryCheckout) {
+      const branches = await client.getBranches();
+      if (this.selectedWorkspace()?.uri.fsPath !== client.workspaceRoot || this.operationRunning ||
+          this.operationFailures.get(message.root) !== failure) return;
+      const actual = branches.find(item => item.current)?.name;
+      if (actual !== failure.actualBranch) {
+        await this.postToView(surface, { type: 'notice', phase: 'error', message: 'The current branch changed. Choose the target branch again.' });
+        return;
+      }
+      await this.checkoutWithReview(client, surface, failure.retryCheckout.branch, failure.retryCheckout.remote);
+      return;
+    }
     if (message.action === 'retryFetch') await this.operation('fetch', 'Fetching remote refs…', () => client.fetch(), 'Fetch complete');
     if (message.action === 'setUpstream') await this.configureTrackingBranch(client, failure.targetBranch);
     if (message.action === 'viewBranch' && failure.targetBranch) {

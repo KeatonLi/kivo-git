@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto';
 import { ChangelistStore } from './ChangelistStore';
 import { parsePorcelainV2 } from './statusParser';
 import { GitWorkflows } from './GitWorkflows';
-import { CheckoutError, GitCommandError, WorktreeCreationError, WorktreeRemovalError, occupiedWorktreeDetails, parseWorktrees, sameWorktreePath,
+import { CheckoutError, GitCommandError, WorktreeCreationError, WorktreeRemovalError, occupiedWorktreeDetails, checkoutOverwritePaths, parseWorktrees, sameWorktreePath,
   type OccupiedWorktree, type WorktreeSummary, type WorktreeCreationPlan, type WorktreeDirectoryIdentity, type WorktreeRepositoryIdentity,
   type WorktreeRemovalPlan, type WorktreeRemovalResult } from './checkout';
 import type { BranchSummary, CommitDetails, CommitFile, CommitSummary, GitChange, GitRef, LineBlame, PushPreview, RepositorySnapshot } from './types';
@@ -939,7 +939,7 @@ export class GitClient {
     let commandError: unknown;
     // Git normally overwrites ignored files during a switch. Enforce the
     // protection in Git itself so new files arriving after review are covered.
-    try { await this.run(['switch', '--no-overwrite-ignore', ...switchArgs]); } catch (error) { commandError = error; }
+    try { await this.run(['switch', '--no-overwrite-ignore', ...switchArgs], undefined, { env: { LC_ALL: 'C', LANG: 'C', LANGUAGE: 'C' } }); } catch (error) { commandError = error; }
     const [branch, oid] = await Promise.all([
       this.run(['symbolic-ref', '--short', '-q', 'HEAD']).then(value => value.trim()).catch(() => ''),
       this.run(['rev-parse', '--verify', 'HEAD']).then(value => value.trim()).catch(() => '')
@@ -961,10 +961,11 @@ export class GitClient {
       const changesBlocked = commandError instanceof GitCommandError && /would be overwritten|local changes|untracked working tree files/i.test(commandError.stderr);
       error = occupied && expectedBranch ? this.occupiedCheckoutError(expectedBranch, occupied, detail)
         : new CheckoutError(operation ? 'operation-in-progress' : changesBlocked ? 'changes-blocked' : commandError ? 'git-error' : 'checkout-incomplete',
-          operation ? `Finish the current ${operation.kind} before switching branches.` : changesBlocked ? 'Local files prevent switching branches. Check Git details for the paths.' : `Could not switch to ${expectedBranch || expectedOid.slice(0, 8)}.`, changesBlocked
+          operation ? `Finish the current ${operation.kind} before switching branches.` : changesBlocked ? 'Switch blocked: local files would be overwritten.' : `Could not switch to ${expectedBranch || expectedOid.slice(0, 8)}.`, changesBlocked
             ? `${detail}
 Files ignored by Git may not appear in Changes. Back up any such local files before retrying.`
             : detail);
+      if (changesBlocked && commandError instanceof GitCommandError) error.blockingPaths = checkoutOverwritePaths(commandError.stderr);
     }
     error.actualBranch = branch || (oid ? 'Detached HEAD' : 'Unknown (unable to read HEAD)');
     if (stashHash) {

@@ -124,6 +124,21 @@ export type CheckoutIssue = 'worktree-occupied' | 'operation-in-progress' | 'bra
 
 export type RemainingChange = Pick<GitChange, 'path' | 'indexStatus' | 'workingTreeStatus'>;
 
+/** Git's overwrite diagnostic emits tab-prefixed paths under a known header.
+ * Do not infer paths from arbitrary stderr (e.g. a hook's message). */
+export function checkoutOverwritePaths(stderr: string): string[] {
+  const paths = new Set<string>();
+  let reading = false;
+  for (const line of stderr.split(/\r?\n/)) {
+    if (/^(?:error: )?(?:Your local changes to the following files|The following untracked working tree files) would be overwritten by checkout:$/i.test(line)) {
+      reading = true;
+    } else if (reading && line.startsWith('\t') && line.length > 1) {
+      paths.add(line.slice(1));
+    } else reading = false;
+  }
+  return [...paths];
+}
+
 export class CheckoutError extends Error {
   /** Only set when the occupied registration has a verified checkout to open. */
   worktreePath?: string;
@@ -131,6 +146,8 @@ export class CheckoutError extends Error {
   targetBranch?: string;
   stashHash?: string;
   remainingChanges?: readonly RemainingChange[];
+  blockingPaths?: readonly string[];
+  retryCheckout?: { branch: string; remote: boolean };
   actualBranch?: string;
   constructor(readonly code: CheckoutIssue, message: string, readonly details = message) {
     super(message);
