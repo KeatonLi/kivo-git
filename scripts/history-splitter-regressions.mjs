@@ -75,6 +75,9 @@ export async function verifyHistorySplitters(page, openHistory) {
     await openHistory('surface=history');
     await inner.waitFor();
     if (width === 550) {
+      // Let the fixture's initial async details reply settle so it cannot
+      // overwrite the long message and file list injected below.
+      await page.locator('[data-commit-file]').first().waitFor();
       await page.evaluate(() => {
         const hash = document.querySelector('#kivo-log-details').dataset.detailCommit;
         // Loading a long message and file list must not change either pane's resize budget.
