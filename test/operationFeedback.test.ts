@@ -28,6 +28,18 @@ describe('recoverable operation diagnostics', () => {
       worktreePath: '/repo/gone', actions: ['reviewWorktree', 'details', 'copy', 'refresh']
     });
   });
+  it('renders a bounded blocking-file preview and retains an explicit retry target', () => {
+    const issue = new CheckoutError('changes-blocked', 'Switch blocked');
+    issue.blockingPaths = ['local config', 'src/你好.ts', 'weird\tfile', 'overflow'];
+    issue.actualBranch = 'main'; issue.targetBranch = 'origin/feature';
+    issue.retryCheckout = { branch: 'origin/feature', remote: true };
+    expect(operationFailure(issue, { root: '/repo', id: 1, kind: 'checkout' })).toMatchObject({
+      actualBranch: 'main', targetBranch: 'origin/feature',
+      checkoutBlockers: { count: 4, preview: ['local config', 'src/你好.ts', 'weird\\tfile'] },
+      explanation: expect.stringContaining('ignored file'),
+      actions: ['changes', 'retryCheckout', 'details', 'copy', 'refresh']
+    });
+  });
   it('redacts URL credentials from both summaries and detailed command output', () => {
     const secret = 'https://user:password@example.test/repo?token=hidden';
     const failure = operationFailure(new GitCommandError(['switch', 'feature'], '/repo', 128, `stdout ${secret}`, `stderr ${secret}`, ''), { id: 1, root: '/repo', kind: 'checkout' });

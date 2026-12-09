@@ -46,7 +46,7 @@ describe('checkout and linked worktree recovery', { timeout: 15000 }, () => {
         : mode === 'remote' ? client.checkout('origin/remote-target', true)
         : mode === 'new' ? client.createBranch('new-target', 'refs/heads/target')
         : client.checkoutRevision(targetHead)).catch(error => error);
-      expect(error).toMatchObject({ code: 'changes-blocked', actualBranch: 'main' });
+      expect(error).toMatchObject({ code: 'changes-blocked', actualBranch: 'main', blockingPaths: ['local.config'] });
       expect(error.details).toContain('local.config');
       expect(await git(root, 'rev-parse', 'HEAD')).toBe(originalHead);
       expect(await git(root, 'branch', '--show-current')).toBe('main');
@@ -252,8 +252,26 @@ describe('checkout and linked worktree recovery', { timeout: 15000 }, () => {
     const { root, client } = await repository(); await git(root, 'switch', '-c', 'feature');
     await fs.writeFile(path.join(root, 'file.txt'), 'feature\n'); await git(root, 'commit', '-am', 'feature'); await git(root, 'switch', 'main');
     await fs.writeFile(path.join(root, 'file.txt'), 'unfinished\n');
-    await expect(client.checkout('feature', false)).rejects.toMatchObject({ code: 'changes-blocked', actualBranch: 'main' });
+    await expect(client.checkout('feature', false)).rejects.toMatchObject({ code: 'changes-blocked', actualBranch: 'main', blockingPaths: ['file.txt'] });
     expect(await fs.readFile(path.join(root, 'file.txt'), 'utf8')).toBe('unfinished\n'); expect(await client.workflows.stashes()).toEqual([]);
+  });
+
+  it('reports an untracked Unicode path and can retry once the user moves it aside', async () => {
+    const { root, client } = await repository();
+    const name = '临时 配置.txt';
+    const file = path.join(root, name);
+    await git(root, 'switch', '-c', 'feature');
+    await fs.writeFile(file, 'feature\n'); await git(root, 'add', name); await git(root, 'commit', '-m', 'track config');
+    await git(root, 'switch', 'main');
+    await fs.writeFile(file, 'unsaved\n');
+    await expect(client.checkout('feature', false)).rejects.toMatchObject({ code: 'changes-blocked', actualBranch: 'main', blockingPaths: [name] });
+    expect(await git(root, 'branch', '--show-current')).toBe('main');
+    expect(await fs.readFile(file, 'utf8')).toBe('unsaved\n');
+    await fs.rename(file, path.join(root, 'local-copy.txt'));
+    await client.checkout('feature', false);
+    expect(await git(root, 'branch', '--show-current')).toBe('feature');
+    expect(await fs.readFile(path.join(root, 'local-copy.txt'), 'utf8')).toBe('unsaved\n');
+    expect(await fs.readFile(file, 'utf8')).toBe('feature\n');
   });
 
   it('rejects existing branch creation without treating the current HEAD as partial success', async () => {

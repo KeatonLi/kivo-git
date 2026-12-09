@@ -4,7 +4,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('vscode', () => ({
-  window: { showErrorMessage: vi.fn().mockResolvedValue(undefined), withProgress: vi.fn((_options, action) => action()) },
+  window: { showQuickPick: vi.fn(), showErrorMessage: vi.fn().mockResolvedValue(undefined), withProgress: vi.fn((_options, action) => action()) },
   commands: { executeCommand: vi.fn().mockResolvedValue(undefined) },
   env: { clipboard: { writeText: vi.fn().mockResolvedValue(undefined) } },
   Uri: { file: (fsPath: string) => ({ fsPath }) }, ProgressLocation: { SourceControl: 1 }
@@ -19,7 +19,8 @@ beforeEach(() => vi.clearAllMocks());
 afterEach(async () => { await Promise.all(roots.splice(0).map(root => fs.rm(root, { recursive: true, force: true }))); });
 function harness(visible = true) {
   const root = '/repo/main', post = vi.fn().mockResolvedValue(undefined), viewPost = vi.fn().mockResolvedValue(true);
-  const client = { workspaceRoot: root, getWorktrees: vi.fn().mockResolvedValue([]), checkCheckout: vi.fn() };
+  const client = { workspaceRoot: root, getWorktrees: vi.fn().mockResolvedValue([]), checkCheckout: vi.fn(),
+    getBranches: vi.fn().mockResolvedValue([{ name: 'main', current: true }]) };
   const provider = Object.assign(Object.create(IdeaGitViewProvider.prototype), {
     operationId: 0, operationRunning: false, operationFailures: new Map(),
     operationOutput: { appendLine: vi.fn(), show: vi.fn() },
@@ -95,6 +96,36 @@ describe('operation failure visibility and recovery', () => {
     await provider.recoverOperation(client, 'history', { root, id: 5, action: 'dismiss' });
     expect(provider.operationFailures.has(root)).toBe(false);
   });
+  it('retries the exact checkout only while its failure and current branch still match', async () => {
+    const { provider, root, client, post } = harness();
+    const error = new CheckoutError('changes-blocked', 'Switch blocked');
+    error.actualBranch = 'main'; error.blockingPaths = ['local.config'];
+    const checkout = vi.fn().mockRejectedValueOnce(error).mockResolvedValue(undefined);
+    Object.assign(client, { snapshot: vi.fn().mockResolvedValue({ changes: [] }), checkout });
+    await provider.handle('history', { type: 'checkout', root, branch: 'origin/topic', remote: true });
+    const failure = provider.operationFailures.get(root);
+    expect(failure).toMatchObject({ targetBranch: 'origin/topic', actualBranch: 'main', checkoutBlockers: { count: 1, preview: ['local.config'] } });
+    await provider.recoverOperation(client, 'history', { root, id: failure.id - 1, action: 'retryCheckout' });
+    client.getBranches.mockResolvedValueOnce([{ name: 'different', current: true }]);
+    await provider.recoverOperation(client, 'history', { root, id: failure.id, action: 'retryCheckout' });
+    expect(checkout).toHaveBeenCalledTimes(1);
+    await provider.recoverOperation(client, 'history', { root, id: failure.id, action: 'retryCheckout' });
+    expect(checkout.mock.calls).toEqual([['origin/topic', true], ['origin/topic', true]]);
+    expect(provider.operationFailures.has(root)).toBe(false);
+    expect(post).toHaveBeenCalledWith({ type: 'operationFailure', root, id: failure.id, failure: null });
+  });
+
+  it('explains a canceled dirty-worktree review without performing a checkout', async () => {
+    const { provider, root, client } = harness();
+    const checkout = vi.fn();
+    Object.assign(client, { snapshot: vi.fn().mockResolvedValue({ changes: ['file.txt'] }), checkout });
+    vi.mocked(vscode.window.showQuickPick).mockResolvedValue(undefined);
+    await provider.handle('history', { type: 'checkout', root, branch: 'feature', remote: false });
+    expect(checkout).not.toHaveBeenCalled();
+    expect(provider.coordinator.beginWrite).not.toHaveBeenCalled();
+    expect(provider.postToView).toHaveBeenCalledWith('history', expect.objectContaining({ message: 'Switch canceled. Git did not change branches.' }));
+  });
+
   it('does not report a fetch failure when only branch integration was refused', async () => {
     const { provider, root } = harness();
     provider.setSyncState = vi.fn().mockResolvedValue(undefined);

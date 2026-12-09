@@ -11,6 +11,28 @@ export async function verifyCheckoutRecovery(page, openSurface) {
   };
   await page.setViewportSize({ width: 1440, height: 600 });
   await openSurface('surface=history');
+  const localRef = page.locator('[data-log-branch="master"]');
+  await localRef.click();
+  assert.equal(await page.evaluate(() => window.__vscodeMessages.some(message => message.type === 'checkout')), false,
+    'A history click browses without changing the checked-out branch.');
+  await page.evaluate(() => emit({ type: 'snapshot', payload: fixture }));
+  const switchBranch = page.getByRole('button', { name: 'Switch to branch: master', exact: true });
+  await switchBranch.press('Enter');
+  assert.deepEqual(await page.evaluate(() => window.__vscodeMessages.filter(message => message.type === 'checkout')),
+    await page.evaluate(() => [{ type: 'checkout', root: fixture.root, branch: 'master', remote: false }]));
+  await page.evaluate(() => emit({ type: 'operationFailure', root: fixture.root, id: 10, failure: {
+    id: 10, root: fixture.root, kind: 'checkout', title: 'Switch blocked', targetBranch: 'master', actualBranch: fixture.branch,
+    details: 'Raw Git detail', actions: ['changes', 'retryCheckout', 'details'],
+    checkoutBlockers: { count: 2, preview: ['local config', 'src/你好.ts'] }
+  }}));
+  const switchFailure = page.getByRole('region', { name: 'Last Git operation issue' });
+  await switchFailure.getByText('local config', { exact: true }).waitFor();
+  assert.equal(await switchFailure.locator('details').getAttribute('open'), null, 'Paths are visible without expanding raw details.');
+  await switchFailure.getByRole('button', { name: 'Retry switch' }).click();
+  assert.deepEqual(await page.evaluate(() => window.__vscodeMessages.filter(message => message.type === 'operationRecovery').at(-1)),
+    await page.evaluate(() => ({ type: 'operationRecovery', root: fixture.root, id: 10, action: 'retryCheckout' })));
+  await capture('checkout-blocking-files-and-retry');
+  await openSurface('surface=history');
   await page.evaluate(() => { fixture.worktrees = [{ path: fixture.root, branch: fixture.branch }]; emit({ type: 'snapshot', payload: structuredClone(fixture) }); });
   const worktrees = page.getByRole('button', { name: 'Manage Worktrees' });
   await worktrees.focus();
