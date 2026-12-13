@@ -143,6 +143,7 @@ const ui = {
   graphQuery: initialRepositoryState.graphQuery || '',
   pendingRevealHash: undefined,
   graphPathFilter: initialRepositoryState.graphPathFilter || '',
+  followFile: initialRepositoryState.followFile === true,
   graphBranchFilter: initialRepositoryState.graphBranchFilter || '',
   graphAuthorFilter: initialRepositoryState.graphAuthorFilter || '',
   graphAgeFilter: initialRepositoryState.graphAgeFilter || 'all',
@@ -361,6 +362,7 @@ function serializeRepositoryState() {
     commitMessage: ui.commitMessage,
     graphQuery: ui.graphQuery,
     graphPathFilter: ui.graphPathFilter,
+    followFile: ui.followFile,
     graphBranchFilter: ui.graphBranchFilter,
     graphAuthorFilter: ui.graphAuthorFilter,
     graphAgeFilter: ui.graphAgeFilter,
@@ -425,6 +427,7 @@ function restoreRepositoryState(root, state = {}) {
   clearPushCommitPreview(true);
   ui.graphQuery = state.graphQuery || '';
   ui.graphPathFilter = state.graphPathFilter || '';
+  ui.followFile = state.followFile === true;
   ui.graphBranchFilter = state.graphBranchFilter || '';
   ui.graphAuthorFilter = state.graphAuthorFilter || '';
   ui.graphAgeFilter = state.graphAgeFilter || 'all';
@@ -457,16 +460,8 @@ function restoreRepositoryState(root, state = {}) {
   queueGraphScroll(Number(state.graphScrollTop) || 0);
   ui.graphViewportWidth = 0;
   ui.graphViewportHeight = 0;
-  ui.graphLoadingMore = false;
-  ui.historyPageBaseline = undefined;
-  ui.historyPageError = undefined;
+  resetHistorySearch();
   ui.historyRefLoading = false;
-  ui.historySearch = undefined;
-  ui.historySearchRequest = undefined;
-  ui.historySearchError = undefined;
-  ui.historySearchLoading = false;
-  ui.historySearchLimit = 80;
-  clearTimeout(historySearchTimer);
   ui.selectedCommitHash = state.selectedCommitHash;
   ui.selectedCommitHashes = new Set(state.selectedCommitHashes || (state.selectedCommitHash ? [state.selectedCommitHash] : []));
   ui.commitSelectionAnchor = state.commitSelectionAnchor || state.selectedCommitHash;
@@ -487,13 +482,17 @@ function restoreRepositoryState(root, state = {}) {
   repositoryStates[root] = serializeRepositoryState();
 }
 
+function historyPath() {
+  return ui.followFile ? ui.graphPathFilter : ui.graphPathFilter.trim();
+}
+
 function historySearchActive() {
-  return Boolean(ui.graphQuery.trim() || ui.graphPathFilter.trim() || ui.graphAuthorFilter.trim() || ui.graphAgeFilter !== 'all');
+  return Boolean(ui.graphQuery.trim() || historyPath() || ui.graphAuthorFilter.trim() || ui.graphAgeFilter !== 'all');
 }
 
 function historySearchScopeKey() {
   return JSON.stringify([ui.snapshot?.root, ui.graphBranchFilter, ui.graphQuery.trim(),
-    ui.graphAuthorFilter.trim(), ui.graphAgeFilter, ui.graphPathFilter.trim()]);
+    ui.graphAuthorFilter.trim(), ui.graphAgeFilter, historyPath(), ui.followFile]);
 }
 
 function historySearchKey() {
@@ -514,28 +513,34 @@ function historySearchKey() {
   return JSON.stringify([historySearchScopeKey(), revision]);
 }
 
+function resetHistorySearch() {
+  ui.graphLoadingMore = false;
+  ui.historyPageBaseline = undefined;
+  ui.historyPageError = undefined;
+  clearTimeout(historySearchTimer);
+  ui.historySearch = undefined;
+  ui.historySearchRequest = undefined;
+  ui.historySearchError = undefined;
+  ui.historySearchLoading = false;
+  ui.historySearchLimit = 80;
+}
+
 function requestHistorySearch(reset = true, delay = 160) {
+  if (reset) {
+    resetHistorySearch();
+    queueGraphScroll(0);
+  }
+  if (surface !== 'history' || !ui.snapshot || !historySearchActive()) return;
   clearTimeout(historySearchTimer);
   const requestId = ++ui.historySearchRequestId;
-  ui.historySearchRequest = undefined;
-  if (surface !== 'history' || !ui.snapshot || !historySearchActive()) {
-    ui.historySearch = undefined;
-    ui.historySearchLoading = false;
-    ui.historySearchError = undefined;
-    ui.graphLoadingMore = false;
-    return;
-  }
-  if (reset) {
-    ui.historySearchLimit = 80;
-    queueGraphScroll(0);
-    ui.historySearch = undefined;
-    ui.graphLoadingMore = false;
-  }
-  ui.historySearchRequest = { id: requestId, scopeKey: historySearchScopeKey(), key: historySearchKey() };
+  // Advance the limit only when this page actually arrives. A refresh or retry
+  // while paging must ask for the same range, even if Git failed last time.
+  const limit = ui.historySearchLimit + (ui.graphLoadingMore ? 80 : 0);
+  ui.historySearchRequest = { id: requestId, scopeKey: historySearchScopeKey(), key: historySearchKey(), limit };
   ui.historySearchLoading = true;
   ui.historySearchError = undefined;
-  const payload = { requestId, limit: ui.historySearchLimit, filters: {
-    query: ui.graphQuery, path: ui.graphPathFilter, author: ui.graphAuthorFilter,
+  const payload = { requestId, limit, filters: {
+    query: ui.graphQuery, path: ui.graphPathFilter, followFile: ui.followFile, author: ui.graphAuthorFilter,
     age: ui.graphAgeFilter, ref: ui.graphBranchFilter
   } };
   render();
@@ -554,6 +559,7 @@ function bindHistorySearchInput(input, field) {
   input.__ideaGitListeners = new Set([field]);
   const apply = () => {
     if (!input.isConnected || ui[field] === input.value) return;
+    if (field === 'graphPathFilter') ui.followFile = false;
     ui[field] = input.value;
     persist();
     requestHistorySearch();
@@ -618,9 +624,7 @@ function setHistoryRef(branch) {
   ui.graphBranchFilter = branch;
   queueGraphScroll(0);
   ui.historyRefLoading = true;
-  ui.graphLoadingMore = false;
-  ui.historyPageBaseline = undefined;
-  ui.historyPageError = undefined;
+  resetHistorySearch();
   clearTimeout(commitDetailTimer);
   ui.selectedCommitHash = undefined;
   ui.selectedCommitHashes.clear();
@@ -723,7 +727,6 @@ function requestMoreHistory(scrollTop, explicit = false) {
   ui.graphLoadingMore = true;
   ui.historyPageError = undefined;
   if (historySearchActive()) {
-    ui.historySearchLimit += 80;
     requestHistorySearch(false, 0);
     return true;
   }
@@ -2661,7 +2664,7 @@ function renderLogFilterBar(s, commits) {
   const activeFilters = [
     ['author', text('Author', '作者'), ui.graphAuthorFilter.trim()],
     ['age', text('Date', '日期'), dateRanges[ui.graphAgeFilter]],
-    ['path', text('Path', '路径'), ui.graphPathFilter.trim()]
+    ['path', ui.followFile ? text('File', '文件') : text('Path', '路径'), historyPath()]
   ].filter(([, , value]) => value);
   const filterCount = activeFilters.length;
   const canReset = Boolean(filterCount || ref || ui.graphQuery.trim());
@@ -2801,55 +2804,73 @@ function renderGraph(s) {
 
 function logBranchBounds(splitter) {
   const workspace = splitter.closest('.log-workspace');
-  const compact = window.matchMedia('(max-width: 860px)').matches;
-  const narrow = window.matchMedia('(max-width: 1180px)').matches;
-  const detailWidth = compact ? 0 : ui.logDetailWidth;
-  const historyMinimum = compact ? 220 : narrow ? 300 : 430;
-  const splitterWidth = compact ? 6 : 12;
-  const availableWidth = workspace?.clientWidth || 0;
-  const maximum = availableWidth
-    ? Math.min(LOG_BRANCH_MAX_WIDTH, Math.max(LOG_BRANCH_MIN_WIDTH, availableWidth - splitterWidth - detailWidth - historyMinimum))
-    : LOG_BRANCH_MAX_WIDTH;
+  const stacked = logDetailUsesRows();
+  const detailWidth = stacked ? 0 : workspace.querySelector('.commit-detail')?.getBoundingClientRect().width || 0;
+  const rails = splitter.offsetWidth + (stacked ? 0 : workspace.querySelector('.log-detail-splitter')?.offsetWidth || 0);
+  const historyMinimum = window.matchMedia('(max-width: 1180px)').matches ? 0 : 430;
+  const width = workspace.clientWidth;
+  const cap = parseFloat(getComputedStyle(workspace).getPropertyValue('--log-branch-width-cap'));
+  const maximum = Math.max(LOG_BRANCH_MIN_WIDTH, Math.floor(Math.min(LOG_BRANCH_MAX_WIDTH,
+    width * cap / 100, width - rails - detailWidth - historyMinimum)));
   return { minimum: LOG_BRANCH_MIN_WIDTH, maximum };
 }
 
-function applyLogBranchWidth(splitter, width) {
-  const workspace = splitter.closest('.log-workspace');
+function visibleBranchWidth(splitter) {
+  return splitter.closest('.log-workspace').querySelector('.log-branch-pane').getBoundingClientRect().width;
+}
+
+function refreshLogBranchAria(splitter) {
   const { minimum, maximum } = logBranchBounds(splitter);
+  splitter.setAttribute('aria-valuemin', String(minimum));
+  splitter.setAttribute('aria-valuemax', String(maximum));
+  splitter.setAttribute('aria-valuenow', String(Math.round(visibleBranchWidth(splitter))));
+}
+
+function applyLogBranchWidth(splitter, width, { minimum, maximum } = logBranchBounds(splitter)) {
   const next = Math.round(clamp(width, minimum, maximum));
   ui.logBranchWidth = next;
-  workspace?.style.setProperty('--log-branch-width', `${next}px`);
+  splitter.closest('.log-workspace').style.setProperty('--log-branch-width', `${next}px`);
   splitter.setAttribute('aria-valuemin', String(minimum));
   splitter.setAttribute('aria-valuemax', String(maximum));
   splitter.setAttribute('aria-valuenow', String(next));
-  return next;
 }
 
 function finishLogResize(commit = true) {
   const resize = activeLogResize;
   if (!resize) return;
-  resize.splitter.removeEventListener('pointermove', resize.move);
-  resize.splitter.removeEventListener('pointerup', resize.complete);
-  resize.splitter.removeEventListener('pointercancel', resize.cancel);
-  if (resize.splitter.hasPointerCapture?.(resize.pointerId)) resize.splitter.releasePointerCapture?.(resize.pointerId);
+  const { splitter, pointerId } = resize;
+  splitter.removeEventListener('pointermove', resize.move);
+  splitter.removeEventListener('pointerup', resize.complete);
+  splitter.removeEventListener('pointercancel', resize.cancel);
+  splitter.removeEventListener('lostpointercapture', resize.cancel);
+  if (splitter.hasPointerCapture?.(pointerId)) splitter.releasePointerCapture?.(pointerId);
   document.body.classList.remove('log-resizing');
   activeLogResize = undefined;
   if (commit) persist();
-  else applyLogBranchWidth(resize.splitter, resize.initialWidth);
+  else {
+    ui.logBranchWidth = resize.initialWidth;
+    splitter.closest('.log-workspace')?.style.setProperty('--log-branch-width', `${resize.initialWidth}px`);
+    if (splitter.isConnected) refreshLogBranchAria(splitter);
+  }
 }
 
 function startLogResize(event) {
   if (event.button !== 0 || activeLogResize) return;
   const splitter = event.currentTarget;
-  const workspace = splitter.closest('.log-workspace');
-  if (!workspace || getComputedStyle(splitter).display === 'none') return;
+  if (!splitter.offsetWidth) return;
   event.preventDefault();
-  const initialWidth = applyLogBranchWidth(splitter, ui.logBranchWidth);
+  const initialWidth = ui.logBranchWidth;
+  const bounds = logBranchBounds(splitter);
+  let width = visibleBranchWidth(splitter);
+  let previous = event.clientX;
   const pointerId = event.pointerId;
   const move = (pointerEvent) => {
     if (pointerEvent.pointerId !== pointerId) return;
-    const dividerWidth = splitter.getBoundingClientRect().width || 6;
-    applyLogBranchWidth(splitter, pointerEvent.clientX - workspace.getBoundingClientRect().left - dividerWidth / 2);
+    const next = clamp(width + pointerEvent.clientX - previous, bounds.minimum, bounds.maximum);
+    previous = pointerEvent.clientX;
+    if (next === width) return;
+    width = next;
+    applyLogBranchWidth(splitter, width, bounds);
   };
   const complete = (pointerEvent) => {
     if (pointerEvent.pointerId === pointerId) finishLogResize(true);
@@ -2862,6 +2883,7 @@ function startLogResize(event) {
   splitter.addEventListener('pointermove', move);
   splitter.addEventListener('pointerup', complete);
   splitter.addEventListener('pointercancel', cancel);
+  splitter.addEventListener('lostpointercapture', cancel);
   document.body.classList.add('log-resizing');
 }
 
@@ -3144,8 +3166,8 @@ function adjustLogBranchWidth(event) {
   const { minimum, maximum } = logBranchBounds(splitter);
   const step = event.shiftKey ? 24 : 12;
   let width;
-  if (event.key === 'ArrowLeft') width = ui.logBranchWidth - step;
-  if (event.key === 'ArrowRight') width = ui.logBranchWidth + step;
+  if (event.key === 'ArrowLeft') width = visibleBranchWidth(splitter) - step;
+  if (event.key === 'ArrowRight') width = visibleBranchWidth(splitter) + step;
   if (event.key === 'Home') width = minimum;
   if (event.key === 'End') width = maximum;
   if (width === undefined) return;
@@ -3936,7 +3958,7 @@ function bind() {
     const key = button.dataset.historyFilter;
     if (key === 'author') ui.graphAuthorFilter = '';
     else if (key === 'age') ui.graphAgeFilter = 'all';
-    else if (key === 'path') ui.graphPathFilter = '';
+    else if (key === 'path') { ui.graphPathFilter = ''; ui.followFile = false; }
     else return;
     const nextId = (button.nextElementSibling || button.previousElementSibling)?.id;
     queueGraphScroll(0);
@@ -3994,6 +4016,8 @@ function bind() {
   once('[data-log-splitter]', 'pointerdown', startLogResize);
   once('[data-log-splitter]', 'dblclick', resetLogBranchWidth);
   once('[data-log-splitter]', 'keydown', adjustLogBranchWidth);
+  once('[data-log-splitter]', 'focus', event => refreshLogBranchAria(event.currentTarget));
+  if (document.activeElement?.matches('[data-log-splitter]')) refreshLogBranchAria(document.activeElement);
   once('[data-log-detail-splitter]', 'pointerdown', startLogDetailResize);
   once('[data-log-detail-splitter]', 'dblclick', resetLogDetailSize);
   once('[data-log-detail-splitter]', 'keydown', adjustLogDetailSize);
@@ -4445,18 +4469,15 @@ function handleAction(action, origin) {
     return;
   }
   if (action === 'clear-graph-filters') {
-    clearTimeout(historySearchTimer);
-    ui.historySearchRequestId += 1;
-    ui.historySearchRequest = undefined;
-    ui.historySearch = undefined;
-    ui.historySearchError = undefined;
-    ui.historySearchLoading = false;
     ui.graphQuery = '';
     ui.graphPathFilter = '';
+    ui.followFile = false;
     const hadRef = Boolean(ui.graphBranchFilter);
     ui.graphBranchFilter = '';
     ui.graphAuthorFilter = '';
     ui.graphAgeFilter = 'all';
+    resetHistorySearch();
+    queueGraphScroll(0);
     if (hadRef) {
       ui.historyRefLoading = true;
       ui.selectedCommitHash = undefined;
@@ -4854,6 +4875,8 @@ window.addEventListener('message', (event) => {
     const retainPosition = ui.historySearch?.scopeKey === scopeKey;
     const anchor = retainPosition && captureReadingAnchor(list, '[data-hash]');
     const position = list?.scrollTop ?? ui.graphScrollTop;
+    ui.historySearchLimit = ui.historySearchRequest.limit;
+    ui.historyPageError = undefined;
     ui.historySearch = { key, scopeKey, commits: message.commits, hasMore: message.hasMore };
     if (retainPosition) {
       const index = anchor ? message.commits.findIndex(commit => commit.hash === anchor.key) : -1;
@@ -4878,9 +4901,13 @@ window.addEventListener('message', (event) => {
   if (message.type === 'historySearchError' && surface === 'history') {
     if (!isCurrentHistorySearch(message)) return;
     ui.historySearchLoading = false;
-    ui.graphLoadingMore = false;
-    ui.historySearchError = message.message;
-    toast(`History search failed: ${message.message}`, 'error');
+    if (ui.graphLoadingMore) {
+      ui.historyPageError = message.message || 'Could not load older commits.';
+      ui.graphLoadingMore = false;
+    } else {
+      ui.historySearchError = message.message;
+      toast(`History search failed: ${message.message}`, 'error');
+    }
     render();
     return;
   }
@@ -4900,6 +4927,7 @@ window.addEventListener('message', (event) => {
     ui.historyFocusMode = false;
     ui.graphBranchFilter = '';
     ui.graphPathFilter = '';
+    ui.followFile = false;
     ui.graphQuery = message.hash;
     ui.graphAuthorFilter = '';
     ui.graphAgeFilter = 'all';
@@ -4912,10 +4940,12 @@ window.addEventListener('message', (event) => {
     ui.historyActionsOpen = false;
     ui.historyFiltersOpen = surface === 'history';
     ui.graphPathFilter = message.path || '';
+    ui.followFile = Boolean(message.path);
     ui.graphBranchFilter = '';
     ui.graphAuthorFilter = '';
     ui.graphAgeFilter = 'all';
     ui.graphQuery = '';
+    resetHistorySearch();
     queueGraphScroll(0);
     ui.historyRefLoading = true;
     ui.selectedCommitHash = undefined;
@@ -4932,9 +4962,11 @@ window.addEventListener('message', (event) => {
     ui.historyFiltersOpen = false;
     ui.graphBranchFilter = message.branch || '';
     ui.graphPathFilter = '';
+    ui.followFile = false;
     ui.graphQuery = '';
     ui.graphAuthorFilter = '';
     ui.graphAgeFilter = 'all';
+    resetHistorySearch();
     queueGraphScroll(0);
     ui.historyRefLoading = true;
     ui.selectedCommitHash = undefined;
@@ -5031,11 +5063,14 @@ window.addEventListener('message', (event) => {
       });
     }
     else if (ui.recentSelectedHash && !recentCommits(message.payload).some((commit) => commit.hash === ui.recentSelectedHash)) clearRecentCommitPreview();
-    if (ui.historyPageBaseline === undefined || message.payload.commits.length > ui.historyPageBaseline || !message.payload.commitsHasMore) {
-      ui.graphLoadingMore = false;
-      ui.historyPageBaseline = undefined;
+    // An ordinary repository snapshot cannot acknowledge a filtered page.
+    if (!historySearchActive()) {
+      if (ui.historyPageBaseline === undefined || message.payload.commits.length > ui.historyPageBaseline || !message.payload.commitsHasMore) {
+        ui.graphLoadingMore = false;
+        ui.historyPageBaseline = undefined;
+      }
+      if (!message.payload.commitsHasMore || message.payload.commits.length > (previousCommitCount || 0)) ui.historyPageError = undefined;
     }
-    if (!message.payload.commitsHasMore || message.payload.commits.length > (previousCommitCount || 0)) ui.historyPageError = undefined;
     ui.historyRefLoading = false;
     if (surface === 'history' && historySearchActive()) {
       const key = historySearchKey();
@@ -5089,9 +5124,7 @@ window.addEventListener('message', (event) => {
     ui.emptyMessage = ui.repositoryLoading ? undefined : message.message;
     ui.canInitializeRepository = ui.repositoryUnavailable && message.canInitialize === true;
     ui.emptyWorkspaceName = typeof message.workspaceName === 'string' ? message.workspaceName : undefined;
-    ui.graphLoadingMore = false;
-    ui.historyPageBaseline = undefined;
-    ui.historyPageError = undefined;
+    resetHistorySearch();
     lastSnapshot = '';
     render();
   }

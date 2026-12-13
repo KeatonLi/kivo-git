@@ -55,6 +55,7 @@ Changelist data is stored in the worktree's Git directory under `ideagit/changel
 - Kivo Git History lives in the bottom Panel; Graph is its first column, not a separate sidebar
 - Selected-commit details with file-level history diffs
 - Incremental history loading with branch, author, time-window, and text filters
+- **Show File History** matches a single file and follows renames detected by Git. Edit the path filter to search by partial path again.
 - A draggable branch-tree / history divider with keyboard resizing and saved per-view width
 - Keyboard-first navigation with roving focus, instant selection, and lazy detail loading
 - Current checkout pinned above the branch search, even while filtering or viewing another branch

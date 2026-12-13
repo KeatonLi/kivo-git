@@ -31,7 +31,7 @@ type WebviewMessage = WorktreeReviewMessage
   | { type: 'openFolder' | 'cloneRepository' | 'initializeRepository' }
   | { type: 'loadMoreCommits'; root: string; ref: string; requestId: number }
   | { type: 'setHistoryRef'; branch: string }
-  | { type: 'searchHistory'; requestId: number; filters: { query?: string; author?: string; age?: string; path?: string; ref?: string }; limit: number }
+  | { type: 'searchHistory'; requestId: number; filters: { query?: string; author?: string; age?: string; path?: string; followFile?: boolean; ref?: string }; limit: number }
   | { type: 'pull'; root: string; branch: string; strategy: PullStrategy }
   | { type: 'respondPushReview'; id: number; root: string; choice: 'push' | 'cancel' | 'fetch' }
   | { type: 'pushReviewPage'; id: number; root: string; offset: number }
@@ -110,6 +110,7 @@ export class IdeaGitViewProvider implements vscode.WebviewViewProvider, vscode.T
   private readonly operationFailures = new Map<string, OperationFailure>();
   private operationOutput?: vscode.OutputChannel;
   private operationRunning = false;
+  private checkoutReview?: { root: string; branch: string };
   private readonly pushReview = new PushReviewSession();
   private readonly worktreeReview: WorktreeReviewController;
   private readonly workflowSessions = new Map<KivoSurface, { root: string; id: number; files: WorkflowFile[]; cherryPick?: CherryPickPreview }>();
@@ -572,6 +573,7 @@ export class IdeaGitViewProvider implements vscode.WebviewViewProvider, vscode.T
   }
 
   private resetRepository(): void {
+    this.checkoutReview = undefined;
     this.historyDiffs.clear();
     this.historyDiffDetails = undefined;
     this.worktreeReview.reset();
@@ -821,7 +823,8 @@ export class IdeaGitViewProvider implements vscode.WebviewViewProvider, vscode.T
           try {
             const result = await client.searchCommits({
               query: String(filters.query || '').slice(0, 300), author: String(filters.author || '').slice(0, 200),
-              age: String(filters.age || ''), path: String(filters.path || '').slice(0, 300), ref: String(filters.ref || '')
+              age: String(filters.age || ''), ref: String(filters.ref || ''), followFile: filters.followFile === true,
+              path: String(filters.path || '').slice(0, filters.followFile === true ? 32768 : 300)
             }, Math.max(1, Number(message.limit) || HISTORY_PAGE_SIZE));
             if (this.selectedWorkspace()?.uri.fsPath === root) await this.postToView(surface, { type: 'historySearchResults', requestId, root, ...result });
           } catch (error) {
@@ -1232,6 +1235,15 @@ export class IdeaGitViewProvider implements vscode.WebviewViewProvider, vscode.T
 
   private async checkoutWithReview(client: GitClient, surface: KivoSurface, branch: string, remote: boolean): Promise<void> {
     const root = client.workspaceRoot;
+    if (this.checkoutReview?.root === root) {
+      if (this.checkoutReview.branch !== branch) {
+        await this.postToView(surface, { type: 'notice', phase: 'error', message: `Finish switching to ${this.checkoutReview.branch} before choosing another branch.` });
+      }
+      return;
+    }
+    const pending = { root, branch };
+    this.checkoutReview = pending;
+    const current = () => this.checkoutReview === pending && this.selectedWorkspace()?.uri.fsPath === root;
     const annotate = (error: unknown, actualBranch?: string) => {
       if (error instanceof CheckoutError) {
         error.actualBranch ??= actualBranch;
@@ -1243,28 +1255,26 @@ export class IdeaGitViewProvider implements vscode.WebviewViewProvider, vscode.T
       return error;
     };
     try {
-      await client.checkCheckout(branch, remote);
-      const snapshot = await client.snapshot(5);
-      if (snapshot.operation) throw new CheckoutError('operation-in-progress', 'Finish the current Git operation or conflicts before switching branches.');
+      const review = await client.checkCheckout(branch, remote);
+      if (!current()) return;
       let stashFirst = false;
-      if (snapshot.changes.length) {
+      if (review.changeCount) {
         const choice = await vscode.window.showQuickPick([
-          { label: 'Stash and Switch', description: `Save ${snapshot.changes.length} changed files, including untracked files; keep ignored files` },
+          { label: 'Stash and Switch', description: `Save ${review.changeCount} changed files, including untracked files; keep ignored files` },
           { label: 'Switch with Changes', description: 'Carry changes over; Git refuses if they would be overwritten' }
         ], { title: `Switch to ${branch}`, placeHolder: 'Keep your current work before switching branches', ignoreFocusOut: true });
-        if (this.selectedWorkspace()?.uri.fsPath !== root) return;
+        if (!current()) return;
         if (!choice) {
           await this.postToView(surface, { type: 'notice', phase: 'success', message: 'Switch canceled. Git did not change branches.' });
           return;
         }
         stashFirst = choice.label === 'Stash and Switch';
       }
-      if (this.selectedWorkspace()?.uri.fsPath !== root) return;
       const previous = this.operationFailures.get(root);
       const ok = await this.operation('checkout', `Switching to ${branch}…`, async () => {
         try {
-          if (stashFirst) await client.stashAndCheckout(branch, remote);
-          else await client.checkout(branch, remote);
+          if (stashFirst) await client.stashAndCheckout(branch, remote, review);
+          else await client.checkout(branch, remote, review);
         } catch (error) {
           throw annotate(error);
         }
@@ -1276,6 +1286,8 @@ export class IdeaGitViewProvider implements vscode.WebviewViewProvider, vscode.T
     } catch (error) {
       const actual = await client.getBranches().then(branches => branches.find(item => item.current)?.name).catch(() => undefined);
       await this.recordOperationFailure(annotate(error, actual), root, 'checkout', ++this.operationId);
+    } finally {
+      if (this.checkoutReview === pending) this.checkoutReview = undefined;
     }
   }
 

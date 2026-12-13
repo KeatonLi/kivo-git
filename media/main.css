@@ -781,11 +781,12 @@ body[data-surface="history"] .content { min-width: 0; background: var(--vscode-p
   --idea-row: 30px;
   --log-detail-grip: 12px;
   --log-detail-width-cap: 38%;
+  --log-branch-width-cap: 36%;
   font-family: var(--kivo-list-font-family);
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: minmax(156px, min(var(--log-branch-width, 216px), 36%)) 6px minmax(430px, 1fr) var(--log-detail-grip) minmax(220px, min(var(--log-detail-width, 306px), var(--log-detail-width-cap)));
+  grid-template-columns: minmax(156px, min(var(--log-branch-width, 216px), var(--log-branch-width-cap))) 6px minmax(430px, 1fr) var(--log-detail-grip) minmax(220px, min(var(--log-detail-width, 306px), var(--log-detail-width-cap)));
   grid-template-rows: auto minmax(0, 1fr);
   grid-template-areas:
     'actions  actions         actions actions         actions'
@@ -1339,7 +1340,7 @@ body[data-surface="history"] .content { min-width: 0; background: var(--vscode-p
 .parity-mode .commit-detail-empty { align-items: stretch; justify-content: flex-start; text-align: left; }
 
 @media (max-width: 1180px) {
-  .parity-mode .log-workspace { --log-detail-width-cap: 34%; grid-template-columns: minmax(156px, min(var(--log-branch-width, 216px), 36%)) 6px minmax(0, 1fr) var(--log-detail-grip) minmax(220px, min(var(--log-detail-width, 282px), var(--log-detail-width-cap))); }
+  .parity-mode .log-workspace { --log-detail-width-cap: 34%; grid-template-columns: minmax(156px, min(var(--log-branch-width, 216px), var(--log-branch-width-cap))) 6px minmax(0, 1fr) var(--log-detail-grip) minmax(220px, min(var(--log-detail-width, 282px), var(--log-detail-width-cap))); }
   .parity-mode .log-column-header,
   .parity-mode .graph-row { grid-template-columns: 80px var(--graph-width) minmax(0, 1fr) 152px; }
 }
@@ -1353,7 +1354,8 @@ body[data-surface="history"] .content { min-width: 0; background: var(--vscode-p
 }
 @media (max-width: 860px) {
   .parity-mode .log-workspace {
-    grid-template-columns: minmax(148px, min(var(--log-branch-width, 216px), 42%)) 6px minmax(0, 1fr);
+    --log-branch-width-cap: 42%;
+    grid-template-columns: minmax(148px, min(var(--log-branch-width, 216px), var(--log-branch-width-cap))) 6px minmax(0, 1fr);
     grid-template-rows: auto minmax(132px, 1fr) var(--log-detail-grip) minmax(112px, var(--log-detail-height, 190px));
     grid-template-areas:
       'actions  actions         actions'

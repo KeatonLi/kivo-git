@@ -120,7 +120,7 @@ export class GitCommandError extends Error {
 }
 
 export type CheckoutIssue = 'worktree-occupied' | 'operation-in-progress' | 'branch-missing' | 'tracking-conflict'
-  | 'changes-blocked' | 'stash-incomplete' | 'checkout-completed-with-error' | 'checkout-incomplete' | 'git-error';
+  | 'changes-blocked' | 'stash-incomplete' | 'checkout-completed-with-error' | 'checkout-incomplete' | 'checkout-stale' | 'git-error';
 
 export type RemainingChange = Pick<GitChange, 'path' | 'indexStatus' | 'workingTreeStatus'>;
 

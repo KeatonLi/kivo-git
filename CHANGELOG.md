@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Keep hash searches on the requested commit when you add an author or path filter. Show File History follows renames and excludes similarly named files.
+- Keep your reading position when loading older search results fails. Retry the same page on demand. Opening a branch history dismisses pending file searches.
+- Drag the branch divider from either edge and reverse immediately at the width limit. Escape restores your previous width.
+- Distinguish browsing a branch from switching to it. See blocking files, review the current checkout and retry a blocked switch. Repeated clicks open a single review, and Kivo rechecks the branch tips and file statuses before stashing or switching.
+
 ## 0.8.0 - 2026-12-08
 
 - Compare any two commits in History without checking out either one. Swap sides, open native file diffs, and return to the same selection and scroll position.

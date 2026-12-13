@@ -18,6 +18,11 @@ const execFileAsync = promisify(execFile);
 const exactFetchOptions = ['--atomic', '--no-tags', '--no-prune', '--no-prune-tags', '--no-recurse-submodules',
   '--no-write-fetch-head', '--no-auto-maintenance', '--no-write-commit-graph', '--refmap='];
 
+interface CheckoutReview {
+  changeCount: number;
+  signature: string;
+}
+
 export class GitClient {
   private store?: ChangelistStore;
   private historyCache?: { key: string; commits: CommitSummary[]; hasMore: boolean };
@@ -220,7 +225,7 @@ export class GitClient {
   }
 
   /** Search the complete ref history in Git, then page the matching results. */
-  async searchCommits(filters: { query?: string; author?: string; age?: string; path?: string; ref?: string }, limit = 80): Promise<{ commits: CommitSummary[]; hasMore: boolean }> {
+  async searchCommits(filters: { query?: string; author?: string; age?: string; path?: string; followFile?: boolean; ref?: string }, limit = 80): Promise<{ commits: CommitSummary[]; hasMore: boolean }> {
     const safeLimit = Math.max(1, Math.floor(limit));
     const branches = await this.getBranches();
     const tags = await this.getTags();
@@ -232,34 +237,50 @@ export class GitClient {
     if (filters.ref && !exactRef) return { commits: [], hasMore: false };
     const query = (filters.query || '').trim();
     const author = (filters.author || '').trim();
-    const pathFilter = (filters.path || '').trim();
+    const pathFilter = filters.followFile ? filters.path : filters.path?.trim();
     const ageDays = ({ '7d': 7, '30d': 30, '90d': 90 } as Record<string, number>)[filters.age || ''] || 0;
     const head = (await this.run(['rev-parse', '--verify', 'HEAD']).catch(() => '')).trim();
     if (!head && !branches.length && !tags.length) return { commits: [], hasMore: false };
-    const args = ['log', ...(exactRef ? [exactRef] : head ? ['--exclude=refs/stash', '--all', 'HEAD'] : ['--exclude=refs/stash', '--all']), '--topo-order', '-n', String(safeLimit + 1), '--date=iso-strict', '-z', '--pretty=format:%H%x1f%h%x1f%P%x1f%an%x1f%aI%x1f%s%x1e'];
-    if (author) args.push(`--author=${author}`);
-    if (ageDays) args.push(`--since=${new Date(Date.now() - ageDays * 86400000).toISOString()}`);
-    let hashSearch = false;
+    let hashSearch: string | undefined;
     if (/^[0-9a-f]{4,64}$/i.test(query)) {
       const resolved = (await this.run(['rev-parse', '--verify', '--quiet', `${query}^{commit}`]).catch(() => '')).trim();
       if (resolved) {
         if (exactRef && !(await this.run(['merge-base', '--is-ancestor', resolved, exactRef]).then(() => true).catch(() => false))) {
           return { commits: [], hasMore: false };
         }
-        args.splice(1, exactRef ? 1 : head ? 3 : 2, resolved);
-        args.push('-1');
-        hashSearch = true;
+        hashSearch = resolved;
       }
     }
-    if (query && !hashSearch) args.push('--regexp-ignore-case', '--fixed-strings', `--grep=${query}`);
-    if (pathFilter) {
-      // In the default pathspec mode, * also matches directory separators.
-      const escaped = pathFilter.replace(/[\\*?\[\]]/g, (character) => `\\${character}`);
-      args.push('--', `:(icase)*${escaped}*`);
-    }
-    const output = await this.run(args);
+    const scope = exactRef ? [exactRef] : ['--exclude=refs/stash', '--all', ...(head ? ['HEAD'] : [])];
+    const format = ['--date=iso-strict', '-z', '--pretty=format:%H%x1f%h%x1f%P%x1f%an%x1f%aI%x1f%s%x1e'];
+    if (author) format.push(`--author=${author}`);
+    if (ageDays) format.push(`--since=${new Date(Date.now() - ageDays * 86400000).toISOString()}`);
+    if (query && !hashSearch) format.push('--regexp-ignore-case', '--fixed-strings', `--grep=${query}`);
     const refs = await this.getRefs(branches.find((branch) => branch.current && !branch.remote)?.name);
-    const matches = this.parseCommitLog(output, refs);
+    const matches: CommitSummary[] = [];
+    if (pathFilter && filters.followFile && (query || author)) {
+      // Filtering out the rename itself with --grep/--author stops Git's --follow.
+      // Trace the file first, then filter only its commits in the original order.
+      const history = await this.run(['log', ...scope, '--topo-order', '--follow', '--format=%H', '--', `:(literal)${pathFilter}`]);
+      const ids = history.split('\n').filter(id => id && (!hashSearch || id === hashSearch));
+      for (let i = 0; i < ids.length && matches.length <= safeLimit; i += 256) {
+        const input = ids.slice(i, i + 256).join('\n') + '\n';
+        const output = await this.run(['log', '--no-walk=unsorted', '--stdin', ...format], undefined, { input });
+        matches.push(...this.parseCommitLog(output, refs));
+      }
+    } else {
+      // -n can re-enable walking even with --no-walk, returning an unrelated ancestor.
+      const revisions = hashSearch ? ['--no-walk', hashSearch] : [...scope, '--topo-order', '-n', String(safeLimit + 1)];
+      const args = ['log', ...revisions, ...format];
+      if (pathFilter && filters.followFile) {
+        args.push('--follow', '--', `:(literal)${pathFilter}`);
+      } else if (pathFilter) {
+        // In the default pathspec mode, * also matches directory separators.
+        const escaped = pathFilter.replace(/[\\*?\[\]]/g, (character) => `\\${character}`);
+        args.push('--', `:(icase)*${escaped}*`);
+      }
+      matches.push(...this.parseCommitLog(await this.run(args), refs));
+    }
     const displayedBranch = filters.ref ? selectedBranch?.remote ? undefined : selectedBranch : branches.find((branch) => branch.current && !branch.remote);
     return { commits: await this.markOutgoingCommits(this.layoutCommits(matches.slice(0, safeLimit)), displayedBranch, branches), hasMore: matches.length > safeLimit };
   }
@@ -907,7 +928,7 @@ export class GitClient {
       `The current ${operation.kind} is unfinished. Open Changes to resolve conflicts and continue or abort it.\n${operation.files.join('\n')}`);
   }
 
-  private async checkoutPlan(branchName: string, remote: boolean): Promise<{ args: string[]; branch: string; oid: string }> {
+  private async checkoutPlan(branchName: string, remote: boolean, expected?: CheckoutReview) {
     await this.checkSwitchState();
     const branches = await this.getBranches();
     const target = branches.find(branch => branch.name === branchName && branch.remote === remote);
@@ -917,12 +938,23 @@ export class GitClient {
     if (remote && local && local.upstream !== branchName) throw new CheckoutError('tracking-conflict', `${localName} already exists and tracks a different branch. Choose its local branch explicitly.`);
     const occupied = await this.getOccupiedWorktree(localName);
     if (occupied) throw this.occupiedCheckoutError(localName, occupied, 'No changes were stashed.');
-    return { branch: localName, oid: (local || target).oid!, args: remote && !local
-      ? ['--track', '-c', localName, branchName] : [localName] };
+    const oid = (local || target).oid!;
+    const args = remote && !local ? ['--track', '-c', localName, branchName] : [localName];
+    // Checking out a branch needs no History, changelists or recent commit data.
+    // Bind the choice to the source branch/HEAD, destination and file statuses.
+    const status = await this.run(['status', '--porcelain=v2', '--branch', '--no-ahead-behind', '-z', '--untracked-files=all']);
+    const { branch, changes } = parsePorcelainV2(status);
+    const signature = createHash('sha256').update(JSON.stringify([oid, args])).update(status).digest('hex');
+    if (expected && signature !== expected.signature) {
+      const error = new CheckoutError('checkout-stale', 'The current branch, destination or file status changed. Review the switch again.');
+      error.actualBranch = branch;
+      throw error;
+    }
+    return { branch: localName, oid, args, review: { changeCount: changes.length, signature } };
   }
 
-  async checkCheckout(branchName: string, remote: boolean): Promise<void> {
-    await this.checkoutPlan(branchName, remote);
+  async checkCheckout(branchName: string, remote: boolean): Promise<CheckoutReview> {
+    return (await this.checkoutPlan(branchName, remote)).review;
   }
 
   private occupiedCheckoutError(branch: string, occupied: OccupiedWorktree, detail: string): CheckoutError {
@@ -975,13 +1007,13 @@ Files ignored by Git may not appear in Changes. Back up any such local files bef
     throw error;
   }
 
-  async checkout(branchName: string, remote: boolean): Promise<void> {
-    const plan = await this.checkoutPlan(branchName, remote);
+  async checkout(branchName: string, remote: boolean, expected?: CheckoutReview): Promise<void> {
+    const plan = await this.checkoutPlan(branchName, remote, expected);
     await this.switchAndVerify(plan.args, plan.branch, plan.oid);
   }
 
-  async stashAndCheckout(branchName: string, remote: boolean): Promise<void> {
-    const plan = await this.checkoutPlan(branchName, remote);
+  async stashAndCheckout(branchName: string, remote: boolean, expected?: CheckoutReview): Promise<void> {
+    const plan = await this.checkoutPlan(branchName, remote, expected);
     let saved: string;
     try {
       saved = await this.workflows.saveStash(`Kivo Git: before switching to ${branchName}`);
