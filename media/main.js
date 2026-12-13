@@ -29,7 +29,7 @@ const COMMIT_PANEL_DEFAULT_HEIGHT = 64;
 const COMMIT_ZONE_DEFAULT_PERCENT = 65;
 const BRANCH_PAGE_SIZE = 36;
 const GRAPH_MAX_WIDTH = 132;
-const GRAPH_LANE_WIDTH = 12;
+const GRAPH_LANE_WIDTH = 14;
 const GRAPH_MIN_WIDTH = 64;
 const GRAPH_ROW_HEIGHT = 44;
 const GRAPH_BOTTOM_EPSILON = 2;
@@ -327,7 +327,6 @@ function fileStateSummary(change) {
   return ({ deleted: 'Deleted', renamed: 'Renamed', added: 'Added' })[change.kind] || 'Modified';
 }
 const icon = (name, classes = '') => `<span class="codicon codicon-${name} ${classes}" aria-hidden="true"></span>`;
-const kivoIcon = (name, classes = '') => `<svg class="kivo-icon ${classes}" aria-hidden="true" focusable="false"><use href="#kivo-${name}"></use></svg>`;
 const relativeTime = (date) => {
   const seconds = Math.floor((Date.now() - new Date(date).getTime()) / 1000);
   if (seconds < 60) return 'now';
@@ -1321,6 +1320,7 @@ function render() {
     input.indeterminate = selected > 0 && selected < changes.length;
   });
   bind();
+  positionContextMenu();
   positionPullMenu();
   positionHistoryActions();
   positionHistoryFilters();
@@ -1337,6 +1337,16 @@ function bindCommitViewport() {
   if (!upper) return;
   commitResizeObserver = new ResizeObserver(updateCommitMessageBudget);
   commitResizeObserver.observe(upper);
+}
+
+function positionContextMenu() {
+  const anchor = ui.fileContextMenu || ui.branchContextMenu || ui.commitContextMenu;
+  if (!anchor) return;
+  const menu = app.querySelector('.context-menu');
+  if (!menu) return;
+  const { offsetWidth, offsetHeight } = menu;
+  menu.style.left = clamp(anchor.x, 8, Math.max(8, window.innerWidth - offsetWidth - 8)) + 'px';
+  menu.style.top = clamp(anchor.y, 8, Math.max(8, window.innerHeight - offsetHeight - 8)) + 'px';
 }
 
 function positionPullMenu() {
@@ -1816,6 +1826,7 @@ function renderCommitToolbar(s) {
   const hasUpstream = Boolean(s.upstream) && !s.upstreamGone;
   const canPublish = !hasUpstream && s.branch !== '(detached)';
   const preparing = ui.pushPreparing?.active && (!ui.pushPreparing.branch || ui.pushPreparing.branch === s.branch);
+  const compactCount = count => count > 999 ? '999+' : String(count);
   const pullTitle = hasUpstream
     ? s.behind ? `Pull ${s.behind} known incoming commit${s.behind === 1 ? '' : 's'} (checks remote)` : 'Pull from upstream (checks remote for new commits)'
     : s.upstreamGone ? 'Remote branch is missing. Publish it again before pulling.' : 'Publish or set an upstream branch before pulling';
@@ -1823,11 +1834,12 @@ function renderCommitToolbar(s) {
   return `<header class="commit-toolbar" aria-label="Commit tool window actions" aria-busy="${syncing}">
     <button class="idea-toolbar-button" data-action="refresh" aria-label="Refresh changes" title="Refresh changes" ${ui.busy ? 'disabled' : ''}>${icon('refresh')}</button>
     <div class="sync-action-wrap compact-sync-action">
-    <button class="idea-toolbar-button ${s.behind ? 'has-count incoming-count' : ''}" data-action="pull-menu" aria-label="${escapeHtml(pullTitle)}" title="${escapeHtml(pullTitle)}" aria-haspopup="menu" aria-expanded="${ui.pullMenuOpen}" ${!hasUpstream || ui.busy || syncing ? 'disabled' : ''}>${icon('arrow-down')}${s.behind ? `<span class="tool-count">${s.behind}</span>` : ''}</button>
+    <button class="idea-toolbar-button ${s.behind ? 'has-count incoming-count' : ''}" data-action="pull-menu" aria-label="${escapeHtml(pullTitle)}" title="${escapeHtml(pullTitle)}" aria-haspopup="menu" aria-expanded="${ui.pullMenuOpen}" ${!hasUpstream || ui.busy || syncing ? 'disabled' : ''}>${icon('arrow-down')}${s.behind ? `<span class="tool-count">${compactCount(s.behind)}</span>` : ''}</button>
       ${renderPullMenu()}
     </div>
-    <button class="idea-toolbar-button ${canPublish ? 'publish-branch-button' : s.ahead ? 'has-count outgoing-count' : ''}" data-action="push" aria-label="${escapeHtml(pushTitle)}" title="${escapeHtml(pushTitle)}" ${!canPublish && (!hasUpstream || !s.ahead) || ui.busy || syncing || preparing ? 'disabled' : ''}>${icon(preparing ? 'loading' : canPublish ? 'cloud-upload' : 'arrow-up', preparing ? 'codicon-modifier-spin' : '')}${canPublish ? '<span>Publish…</span>' : s.ahead ? `<span class="tool-count">${s.ahead}</span>` : ''}</button>
-    <button class="idea-toolbar-button" data-action="show-log" aria-label="Open Kivo Git History in bottom Panel" title="Open History in bottom Panel">${kivoIcon('graph', 'kivo-toolbar-mark')}</button>
+    <button class="idea-toolbar-button ${canPublish ? 'publish-branch-button' : s.ahead ? 'has-count outgoing-count' : ''}" data-action="push" aria-label="${escapeHtml(pushTitle)}" title="${escapeHtml(pushTitle)}" ${!canPublish && (!hasUpstream || !s.ahead) || ui.busy || syncing || preparing ? 'disabled' : ''}>${icon(preparing ? 'loading' : canPublish ? 'cloud-upload' : 'arrow-up', preparing ? 'codicon-modifier-spin' : '')}${canPublish ? '<span>Publish…</span>' : s.ahead ? `<span class="tool-count">${compactCount(s.ahead)}</span>` : ''}</button>
+    <span class="idea-toolbar-divider" aria-hidden="true"></span>
+    <button class="idea-toolbar-button" data-action="show-log" aria-label="Open Kivo Git History in bottom Panel" title="Open History in bottom Panel">${icon('source-control')}</button>
     <span class="toolbar-spacer"></span>
     <button class="idea-toolbar-button" data-action="search-changes" aria-label="${ui.changeSearchOpen ? 'Close changed-file search' : 'Search changed files'}" title="${ui.changeSearchOpen ? 'Close changed-file search' : 'Search changed files'}" aria-expanded="${ui.changeSearchOpen}">${icon(ui.changeSearchOpen ? 'close' : 'search')}</button>
     <div class="commit-toolbar-more">
@@ -1840,6 +1852,7 @@ function renderCommitToolbar(s) {
         <span class="commit-toolbar-menu-divider" role="separator"></span>
         <button role="menuitem" data-toolbar-action="amend" ${ui.busy || s.operation || !s.headOid ? 'disabled' : ''}>${icon('edit')}<span>Amend last commit…</span></button>
         <button role="menuitem" data-toolbar-action="undo" ${ui.busy || s.operation || !s.headOid ? 'disabled' : ''}>${icon('discard')}<span>Undo last commit…</span></button>
+        <span class="commit-toolbar-menu-divider" role="separator"></span>
         <button role="menuitem" data-toolbar-action="new-list" ${ui.busy ? 'disabled' : ''}>${icon('add')}<span>Create changelist</span></button>
         <button role="menuitem" data-action="stashes">${icon('archive')}<span>Stashes</span></button><button role="menuitem" data-toolbar-action="collapse-all">${icon('chevron-up')}<span>Collapse all changelists</span></button>
         <button role="menuitem" data-toolbar-action="expand-all">${icon('chevron-down')}<span>Expand all changelists</span></button>
@@ -1977,7 +1990,7 @@ function renderChanges(s) {
       ${renderCommitToolbar(s)}
       <div class="commit-status-board" role="status" aria-atomic="true" lang="${document.body.dataset.locale === 'zh' ? 'zh' : 'en'}">${commitPushStatusRows(s)}</div>
       ${renderConflictState(s)}
-      <div class="commit-changes-heading" role="heading" aria-level="2"><span class="changes-heading-label">${kivoIcon('changes', 'changes-heading-icon')}<span>Changes</span></span><small>${filtersActive ? `${filteredTotal}/${s.changes.length}` : s.changes.length} ${s.changes.length === 1 ? 'file' : 'files'}</small></div>
+      <div class="commit-changes-heading" role="heading" aria-level="2"><span class="changes-heading-label">${icon('diff-multiple','changes-heading-icon')}<span>Changes</span></span><small>${filtersActive ? `${filteredTotal}/${s.changes.length}` : s.changes.length} ${s.changes.length === 1 ? 'file' : 'files'}</small></div>
       ${ui.changeSearchOpen ? `<div class="commit-change-search"><input id="change-search" type="search" aria-label="Search changed files by path or status" placeholder="Path or status…" value="${escapeHtml(ui.changeQuery)}"><select id="change-filter" aria-label="Filter changed files by type or Git state"><option value="all" ${ui.changeFilter === 'all' ? 'selected' : ''}>All changes</option><option value="staged" ${ui.changeFilter === 'staged' ? 'selected' : ''}>Staged</option><option value="worktree" ${ui.changeFilter === 'worktree' ? 'selected' : ''}>Working tree</option><option value="modified" ${ui.changeFilter === 'modified' ? 'selected' : ''}>Modified</option><option value="added" ${ui.changeFilter === 'added' ? 'selected' : ''}>Added</option><option value="deleted" ${ui.changeFilter === 'deleted' ? 'selected' : ''}>Deleted</option><option value="renamed" ${ui.changeFilter === 'renamed' ? 'selected' : ''}>Renamed</option><option value="untracked" ${ui.changeFilter === 'untracked' ? 'selected' : ''}>Untracked</option><option value="conflict" ${ui.changeFilter === 'conflict' ? 'selected' : ''}>Conflicts</option></select><kbd>Esc</kbd></div>` : ''}
       <div class="lists commit-changes-tree" id="kivo-commit-changes">${lists}${!filteredTotal ? `<div class="commit-empty-list ${filtersActive ? 'is-filtered' : 'is-clean'}" role="status">${icon(filtersActive ? 'search' : 'check')}<strong>${filtersActive ? worktreeText('No matching files', '没有符合条件的文件') : worktreeText('Working tree clean', '工作区干净')}</strong>${filtersActive ? `<span>${worktreeText('Try another path or clear your filters.', '请更换路径或清除筛选。')}</span><button class="text-button" data-action="clear-change-filters">${worktreeText('Clear filters', '清除筛选')}</button>` : ''}</div>` : ''}</div>
       <div class="commit-panel-splitter" data-commit-panel-splitter role="separator" aria-label="Resize changes and commit message" aria-controls="kivo-commit-changes kivo-commit-message" aria-orientation="horizontal" aria-valuemin="${COMMIT_PANEL_MIN_HEIGHT}" aria-valuenow="${Math.round(ui.commitMessageHeight)}" tabindex="0" title="Drag to resize. Double-click to reset."></div>
@@ -2260,31 +2273,28 @@ function renderFileContextMenu() {
   const filename = change.path.split('/').pop() || change.path;
   const list = ui.snapshot?.changelists.find((candidate) => candidate.id === menu.listId);
   const partialDiff = change.staged && change.kind !== 'conflict' && change.workingTreeStatus !== '.' && change.workingTreeStatus !== 'R';
-  const width = 278;
-  const height = (list?.changes.length && list.changes.length > 1 ? 394 : 364) + (partialDiff ? 52 : 0) + (change.kind === 'untracked' ? 28 : 0);
-  const left = clamp(menu.x, 8, Math.max(8, window.innerWidth - width - 8));
-  const top = clamp(menu.y, 8, Math.max(8, window.innerHeight - height - 8));
   const openFileDisabled = change.kind === 'deleted' || ui.busy;
-  return `<div class="context-menu file-context-menu" data-file-context role="menu" aria-label="Actions for ${escapeHtml(change.path)}" style="left:${left}px;top:${top}px">
+  return `<div class="context-menu file-context-menu" data-file-context role="menu" aria-label="Actions for ${escapeHtml(change.path)}">
     <div class="context-menu-title file-context-title">
       <span class="file-context-icon">${renderFileTypeIcon(change)}</span>
       <span class="file-context-copy"><strong title="${escapeHtml(change.path)}">${escapeHtml(filename)}</strong><small title="${escapeHtml(change.path)}">${escapeHtml(change.path)}</small></span>
       <span class="file-context-status status ${change.kind}">${iconFor(change.kind)}</span>
     </div>
     <div class="context-menu-separator" role="separator"></div>
-    <button role="menuitem" data-file-context-action="open-diff" ${ui.busy ? 'disabled' : ''}>${icon('diff')}<span>Open Diff</span><kbd>Enter</kbd></button>
+    <button role="menuitem" data-file-context-action="open-diff" aria-keyshortcuts="D" ${ui.busy ? 'disabled' : ''}>${icon('diff')}<span>Open Diff</span><kbd aria-hidden="true">D</kbd></button>
     ${partialDiff ? `<button role="menuitem" data-file-context-action="open-staged-diff" ${ui.busy ? 'disabled' : ''}>${icon('diff')}<span>Staged Diff</span><kbd>HEAD → Index</kbd></button><button role="menuitem" data-file-context-action="open-unstaged-diff" ${ui.busy ? 'disabled' : ''}>${icon('diff')}<span>Unstaged Diff</span><kbd>Index → File</kbd></button>` : ''}
-    <button role="menuitem" data-file-context-action="open-file" ${openFileDisabled ? 'disabled' : ''}>${icon('go-to-file')}<span>Open File</span></button>
-    <button role="menuitem" data-file-context-action="timeline">${icon('history')}<span>File History &amp; Diff</span></button>
-    <button role="menuitem" data-file-context-action="blame">${icon('git-commit')}<span>Blame Entire File</span></button>
-    ${change.kind === 'modified' ? '<button role="menuitem" data-file-context-action="hunks">' + icon('git-commit') + '<span>Commit Selected Hunks…</span></button>' : ''}
-    <button role="menuitem" data-file-context-action="history">${icon('history')}<span>Show File History</span></button>
+    <button role="menuitem" data-file-context-action="open-file" aria-keyshortcuts="F" ${openFileDisabled ? 'disabled' : ''}>${icon('go-to-file')}<span>Open File</span><kbd aria-hidden="true">F</kbd></button>
     <button role="menuitem" data-file-context-action="reveal" ${change.kind === 'deleted' ? 'disabled' : ''}>${icon('folder-opened')}<span>Reveal in Explorer</span></button>
+    <button role="menuitem" data-file-context-action="copy-path" aria-keyshortcuts="C">${icon('copy')}<span>Copy Relative Path</span><kbd aria-hidden="true">C</kbd></button>
     <div class="context-menu-separator" role="separator"></div>
+    <button role="menuitem" data-file-context-action="timeline" aria-keyshortcuts="H">${icon('history')}<span>File History &amp; Diff</span><kbd aria-hidden="true">H</kbd></button>
+    <button role="menuitem" data-file-context-action="history">${icon('filter')}<span>Filter History by File</span></button>
+    <button role="menuitem" data-file-context-action="blame" aria-keyshortcuts="B" ${openFileDisabled ? 'disabled' : ''}>${icon('account')}<span>Blame Entire File</span><kbd aria-hidden="true">B</kbd></button>
+    <div class="context-menu-separator" role="separator"></div>
+    ${change.kind === 'modified' ? '<button role="menuitem" data-file-context-action="hunks">' + icon('code') + '<span>Commit Selected Hunks…</span></button>' : ''}
     ${change.kind === 'untracked' ? `<button role="menuitem" data-file-context-action="track" ${ui.busy ? 'disabled' : ''}>${icon('add')}<span>Track and Stage</span></button>` : ''}
-    <button role="menuitem" data-file-context-action="move" ${ui.busy ? 'disabled' : ''}>${icon('arrow-swap')}<span>Move to Changelist…</span></button>
+    <button role="menuitem" data-file-context-action="move" aria-keyshortcuts="M" ${ui.busy ? 'disabled' : ''}>${icon('arrow-swap')}<span>Move to Changelist…</span><kbd aria-hidden="true">M</kbd></button>
     ${list?.changes.length && list.changes.length > 1 ? `<button role="menuitem" data-file-context-action="select-list" ${ui.busy ? 'disabled' : ''}>${icon('list-selection')}<span>Select Matching Files in Changelist</span></button>` : ''}
-    <button role="menuitem" data-file-context-action="copy-path">${icon('copy')}<span>Copy Relative Path</span></button>
     <div class="context-menu-separator" role="separator"></div>
     <button role="menuitem" class="danger-action" data-file-context-action="rollback" ${ui.busy ? 'disabled' : ''}>${icon('discard')}<span>${ui.selected.has(change.path) && changeSelection().selectedChanges.length > 1 && !changeSelection().hiddenCount ? `Rollback ${changeSelection().selectedChanges.length} selected files…` : 'Rollback file…'}</span></button>
   </div>`;
@@ -2342,7 +2352,7 @@ function renderGraphSvg(commit, graph, rowHeight = GRAPH_ROW_HEIGHT) {
     for (const transition of throughTransitions) {
       const from = graphPoint(transition.from, laneWidth);
       const to = graphPoint(transition.to, laneWidth);
-      const path = from === to ? `M ${from} 0 V ${rowHeight}` : `M ${from} 0 C ${from} ${midpoint * .58}, ${to} ${midpoint * 1.42}, ${to} ${rowHeight}`;
+      const path = from === to ? `M ${from} 0 V ${rowHeight}` : `M ${from} 0 C ${from} ${midpoint * .82}, ${to} ${midpoint * 1.18}, ${to} ${rowHeight}`;
       lines.push(`<path class="graph-edge through graph-lane-${transition.from % 6}" ${laneStyle(transition.from)} d="${path}"/>`);
     }
     if (commit.hasIncoming) {
@@ -2352,7 +2362,7 @@ function renderGraphSvg(commit, graph, rowHeight = GRAPH_ROW_HEIGHT) {
     for (const transition of parentTransitions) {
       const from = graphPoint(commit.lane, laneWidth);
       const to = graphPoint(transition.to, laneWidth);
-      const path = from === to ? `M ${from} ${midpoint} V ${rowHeight}` : `M ${from} ${midpoint} C ${from} ${midpoint + midpoint * .35}, ${to} ${midpoint + midpoint * .65}, ${to} ${rowHeight}`;
+      const path = from === to ? `M ${from} ${midpoint} V ${rowHeight}` : `M ${from} ${midpoint} C ${from} ${midpoint + midpoint * .48}, ${to} ${midpoint + midpoint * .52}, ${to} ${rowHeight}`;
       lines.push(`<path class="graph-edge outgoing graph-lane-${transition.to % 6}" ${laneStyle(transition.to)} d="${path}"/>`);
     }
   } else {
@@ -2367,8 +2377,12 @@ function renderGraphSvg(commit, graph, rowHeight = GRAPH_ROW_HEIGHT) {
       lines.push(`<path class="graph-edge outgoing graph-lane-${parentLane % 6}" ${laneStyle(parentLane)} d="M ${from} ${midpoint} C ${from} ${midpoint + midpoint * .44}, ${to} ${midpoint + midpoint * .52}, ${to} ${rowHeight}"/>`);
     }
   }
+  const ring = commit.parents?.length > 1 && !graph.compressed
+    ? `<circle class="merge-ring graph-lane-${commit.lane % 6}" cx="${graphPoint(commit.lane, laneWidth)}" cy="${midpoint}" r="${mergeNodeRadius + 1.5}"/>` : '';
+  const halo = !ring && laneWidth >= 8
+    ? `<circle class="selection-halo graph-lane-${commit.lane % 6}" cx="${graphPoint(commit.lane, laneWidth)}" cy="${midpoint}" r="${Math.min(nodeRadius + 1.7, laneWidth / 2 - .6)}"/>` : '';
   const node = `<circle class="graph-node graph-lane-${commit.lane % 6} ${commit.parents?.length > 1 ? 'merge' : ''}" ${laneStyle(commit.lane)} cx="${graphPoint(commit.lane, laneWidth)}" cy="${midpoint}" r="${commit.parents?.length > 1 ? mergeNodeRadius : nodeRadius}"/>`;
-  return `<svg class="graph-svg" viewBox="0 0 ${graphWidth} ${rowHeight}" preserveAspectRatio="none" aria-hidden="true">${lines.join('')}</svg><svg class="graph-node-svg" viewBox="0 0 ${graphWidth} ${rowHeight}" aria-hidden="true">${node}</svg>`;
+  return `<svg class="graph-svg" viewBox="0 0 ${graphWidth} ${rowHeight}" preserveAspectRatio="none" aria-hidden="true">${lines.join('')}</svg><svg class="graph-node-svg" viewBox="0 0 ${graphWidth} ${rowHeight}" aria-hidden="true">${ring}${halo}${node}</svg>`;
 }
 
 function buildPathTree(items) {
@@ -2545,32 +2559,25 @@ function renderLogBranchPane(s) {
 function renderBranchContextMenu() {
   const menu = ui.branchContextMenu;
   if (!menu) return '';
-  const width = 264;
   const local = menu.kind === 'branch' && !menu.remote;
   const selected = ui.snapshot?.branches.find((branch) => !branch.remote && branch.name === menu.ref);
   const trackedLocal = local && Boolean(menu.current ? ui.snapshot?.upstream : selected?.upstream) && !(menu.current ? ui.snapshot?.upstreamGone : selected?.upstreamGone);
-  const actionCount = 3 + (menu.kind === 'branch' && !menu.current ? 1 : 0)
-    + (menu.kind === 'branch' && !menu.current ? 3 : 0)
-    + (menu.kind === 'branch' && !menu.remote ? 1 : 0)
-    + (local ? trackedLocal ? 2 : 1 : 0);
-  const height = 40 + actionCount * 27 + 12;
-  const left = clamp(menu.x, 8, Math.max(8, window.innerWidth - width - 8));
-  const top = clamp(menu.y, 8, Math.max(8, window.innerHeight - height - 8));
   const refLabel = menu.kind === 'tag' ? 'tag' : 'branch';
-  return `<div class="context-menu branch-context-menu" data-branch-context role="menu" aria-label="Actions for ${escapeHtml(menu.ref)}" style="left:${left}px;top:${top}px">
+  return `<div class="context-menu branch-context-menu" data-branch-context role="menu" aria-label="Actions for ${escapeHtml(menu.ref)}">
     <div class="context-menu-title branch-context-title"><span>${icon(menu.remote ? 'cloud' : menu.kind === 'tag' ? 'tag' : 'git-branch')}</span><strong title="${escapeHtml(menu.ref)}">${escapeHtml(menu.ref)}</strong></div>
     ${menu.kind === 'branch' && !menu.current ? `<button role="menuitem" data-branch-context-action="checkout" ${ui.busy ? 'disabled' : ''}>${icon('check')}<span>${selected?.worktreePath ? 'Open Worktree…' : 'Checkout'}</span></button>` : ''}
     ${trackedLocal ? `<button role="menuitem" data-branch-context-action="update" ${ui.busy ? 'disabled' : ''}>${icon(selected?.worktreePath ? 'folder-opened' : 'arrow-down')}<span>${selected?.worktreePath ? 'Open Worktree to Update…' : 'Update from Remote'}</span></button>` : ''}
     ${local ? `<button role="menuitem" data-branch-context-action="push" ${ui.busy || ui.pushPreparing?.active ? 'disabled' : ''}>${icon(trackedLocal ? 'arrow-up' : 'cloud-upload')}<span>${trackedLocal ? 'Push…' : 'Publish Branch…'}</span></button>` : ''}
-    ${menu.kind === 'branch' && !menu.current ? `<button role="menuitem" data-branch-context-action="compare" ${ui.busy ? 'disabled' : ''}>${icon('compare-changes')}<span>Compare with Current</span></button>` : ''}
+    ${menu.kind === 'branch' ? '<div class="context-menu-separator" role="separator"></div>' : ''}
+    ${menu.kind === 'branch' && !menu.current ? `<button role="menuitem" data-branch-context-action="compare" aria-keyshortcuts="D" ${ui.busy ? 'disabled' : ''}>${icon('compare-changes')}<span>Compare with Current</span><kbd aria-hidden="true">D</kbd></button>` : ''}
+    <button role="menuitem" data-branch-context-action="filter" aria-keyshortcuts="H">${icon('filter')}<span>Show History</span><kbd aria-hidden="true">H</kbd></button>
+    <button role="menuitem" data-branch-context-action="copy" aria-keyshortcuts="C">${icon('copy')}<span>Copy ${menu.kind === 'tag' ? 'Tag' : 'Branch'} Name</span><kbd aria-hidden="true">C</kbd></button>
+    <div class="context-menu-separator" role="separator"></div>
     <button role="menuitem" data-branch-context-action="new" ${ui.busy ? 'disabled' : ''}>${icon('git-branch-create')}<span>New Branch from this ${refLabel}…</span></button>
     ${menu.kind === 'branch' && !menu.current ? `<button role="menuitem" data-branch-context-action="merge" ${ui.busy ? 'disabled' : ''}>${icon('git-merge')}<span>Merge into Current…</span></button>` : ''}
-    ${menu.kind === 'branch' ? '<div class="context-menu-separator" role="separator"></div>' : ''}
     ${menu.kind === 'branch' && !menu.remote ? `<button role="menuitem" data-branch-context-action="rename" ${ui.busy ? 'disabled' : ''}>${icon('edit')}<span>Rename…</span></button>` : ''}
+    ${menu.kind === 'branch' && !menu.current ? '<div class="context-menu-separator" role="separator"></div>' : ''}
     ${menu.kind === 'branch' && !menu.current ? `<button class="danger-action" role="menuitem" data-branch-context-action="delete" ${ui.busy ? 'disabled' : ''}>${icon('trash')}<span>${menu.remote ? 'Delete Remote Branch…' : 'Delete…'}</span></button>` : ''}
-    <div class="context-menu-separator" role="separator"></div>
-    <button role="menuitem" data-branch-context-action="copy">${icon('copy')}<span>Copy ${menu.kind === 'tag' ? 'Tag' : 'Branch'} Name</span></button>
-    <button role="menuitem" data-branch-context-action="filter">${icon('filter')}<span>Show History</span></button>
   </div>`;
 }
 
@@ -2581,27 +2588,23 @@ function renderCommitContextMenu() {
   if (!commit) return '';
   const count = selectedHistoryCommits().length;
   const unavailable = cherryPickUnavailable();
-  const width = 270;
-  const height = count === 2 ? 181 : count > 1 ? 150 : 420;
-  const left = clamp(menu.x, 8, Math.max(8, window.innerWidth - width - 8));
-  const top = clamp(menu.y, 8, Math.max(8, window.innerHeight - height - 8));
-  return `<div class="context-menu commit-context-menu" data-commit-context role="menu" aria-label="${count > 1 ? `Actions for ${count} selected commits` : `Actions for commit ${escapeHtml(commit.shortHash)}`}" style="left:${left}px;top:${top}px">
+  return `<div class="context-menu commit-context-menu" data-commit-context role="menu" aria-label="${count > 1 ? `Actions for ${count} selected commits` : `Actions for commit ${escapeHtml(commit.shortHash)}`}">
     <div class="context-menu-title commit-context-title">${icon('git-commit')}<span><strong title="${escapeHtml(commit.subject)}">${count > 1 ? `${count} commits selected` : escapeHtml(commit.subject)}</strong><code>${count > 1 ? `Apply to ${escapeHtml(ui.snapshot.branch)}` : escapeHtml(commit.shortHash)}</code></span></div>
     <button role="menuitem" data-commit-context-action="cherry-pick" ${unavailable ? 'disabled' : ''} title="${escapeHtml(unavailable || `Apply selected commits to ${ui.snapshot.branch}`)}">${icon('git-pull-request-go-to-changes')}<span>Cherry-pick${count > 1 ? ` ${count} Commits` : ''}…</span></button>
-    ${count === 2 ? `<button role="menuitem" data-commit-context-action="compare-commits">${icon('git-compare')}<span>Compare Commits…</span></button>` : ''}
+    ${count === 2 ? `<button role="menuitem" data-commit-context-action="compare-commits" aria-keyshortcuts="D">${icon('git-compare')}<span>Compare Commits…</span><kbd aria-hidden="true">D</kbd></button>` : ''}
     ${count > 1 ? `<button role="menuitem" data-action="close-commit">${icon('clear-all')}<span>Clear Selection</span></button>` : `
     <div class="context-menu-separator" role="separator"></div>
-    <button role="menuitem" data-commit-context-action="details">${icon('preview')}<span>Show Commit Details</span></button>
-    <button role="menuitem" data-commit-context-action="copy">${icon('copy')}<span>Copy Commit Hash</span></button>
-    <button role="menuitem" data-commit-context-action="copy-subject">${icon('symbol-string')}<span>Copy Commit Subject</span></button>
-    <div class="context-menu-separator" role="separator"></div>
-    ${['revert', 'reset', ...(commit.hash === ui.snapshot.headOid ? ['amend', 'undo'] : [])].map(action =>
-      `<button role="menuitem" data-commit-context-action="${action}" ${ui.busy || ui.snapshot.operation ? 'disabled' : ''}>${icon(({ revert: 'discard', reset: 'history', amend: 'edit', undo: 'arrow-left' })[action])}<span>${({ revert: 'Revert Commit', reset: 'Reset Current Branch to Here', amend: 'Amend Commit Message', undo: 'Undo Commit' })[action]}…</span></button>`).join('')}
+    <button role="menuitem" data-commit-context-action="details" aria-keyshortcuts="D">${icon('preview')}<span>Show Commit Details</span><kbd aria-hidden="true">D</kbd></button>
+    <button role="menuitem" data-commit-context-action="copy" aria-keyshortcuts="C">${icon('copy')}<span>Copy Commit Hash</span><kbd aria-hidden="true">C</kbd></button>
+    <button role="menuitem" data-commit-context-action="copy-subject" aria-keyshortcuts="S">${icon('symbol-string')}<span>Copy Commit Subject</span><kbd aria-hidden="true">S</kbd></button>
     <div class="context-menu-separator" role="separator"></div>
     <button role="menuitem" data-commit-context-action="branch" ${ui.busy ? 'disabled' : ''}>${icon('git-branch-create')}<span>New Branch from Commit…</span></button>
     <button role="menuitem" data-commit-context-action="worktree" ${ui.busy ? 'disabled' : ''}>${icon('folder-opened')}<span>New Branch in Worktree…</span></button>
     <button role="menuitem" data-commit-context-action="tag" ${ui.busy ? 'disabled' : ''}>${icon('tag')}<span>New Tag…</span></button>
     <button role="menuitem" data-commit-context-action="checkout" ${ui.busy ? 'disabled' : ''}>${icon('inspect')}<span>Checkout Revision…</span></button>
+    <div class="context-menu-separator" role="separator"></div>
+    ${['revert', 'reset', ...(commit.hash === ui.snapshot.headOid ? ['amend', 'undo'] : [])].map(action =>
+      `<button role="menuitem" class="${action === 'reset' || action === 'undo' ? 'danger-action' : ''}" data-commit-context-action="${action}" ${ui.busy || ui.snapshot.operation ? 'disabled' : ''}>${icon(({ revert: 'discard', reset: 'history', amend: 'edit', undo: 'arrow-left' })[action])}<span>${({ revert: 'Revert Commit', reset: 'Reset Current Branch to Here', amend: 'Amend Commit Message', undo: 'Undo Commit' })[action]}…</span></button>`).join('')}
     `}
   </div>`;
 }
@@ -2623,7 +2626,7 @@ function renderLogActionToolbar(s) {
       <button type="button" id="kivo-history-actions-trigger" class="idea-toolbar-button" data-action="history-toolbar-more" aria-label="${more}" title="${more}" aria-haspopup="menu" aria-controls="kivo-history-actions-menu" aria-expanded="${ui.historyActionsOpen}">${icon('ellipsis')}<span class="log-action-label">${worktreeText('More', '更多')}</span></button>
       <div class="history-actions-menu" id="kivo-history-actions-menu" role="menu" aria-labelledby="kivo-history-actions-trigger" ${ui.historyActionsOpen ? '' : 'hidden'}>
         <button type="button" role="menuitem" tabindex="-1" data-action="stashes" aria-label="Open saved Stashes" ${ui.busy ? 'disabled' : ''}>${icon('archive')}<span>Stashes</span></button>
-        <button type="button" role="menuitem" tabindex="-1" data-action="show-changes">${kivoIcon('changes')}<span>Open Commit tool window</span></button>
+        <button type="button" role="menuitem" tabindex="-1" data-action="show-changes">${icon('diff-multiple')}<span>Open Commit tool window</span></button>
         <button type="button" role="menuitem" tabindex="-1" data-action="fetch" ${ui.busy || fetching ? 'disabled' : ''}>${icon(fetching ? 'loading' : 'cloud-download', fetching ? 'codicon-modifier-spin' : '')}<span>${fetching ? 'Fetching remote updates…' : 'Fetch remote updates'}</span></button>
         ${s.repositoryCount > 1 ? `<button type="button" role="menuitem" tabindex="-1" data-action="choose-repository" aria-label="Choose repository, current ${escapeHtml(s.repositoryName)}" title="Repository: ${escapeHtml(s.repositoryName)}" ${ui.busy ? 'disabled' : ''}>${icon('repo')}<span>Choose repository…</span></button>` : ''}
       </div>
@@ -4028,6 +4031,16 @@ function bind() {
   once('[data-commit-context-action]', 'click', runCommitContextAction);
   once('[data-file-context-action]', 'click', runFileContextAction);
   once('.context-menu', 'keydown', (event) => {
+    if (event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    // Mnemonics are scoped to the open menu. Destructive actions have none.
+    if (/^[a-z]$/i.test(event.key)) {
+      const target = event.currentTarget.querySelector(`button[aria-keyshortcuts="${event.key.toUpperCase()}"]:enabled`);
+      if (!target) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (!event.repeat) target.click();
+      return;
+    }
     if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
     event.preventDefault();
     const items = [...event.currentTarget.querySelectorAll('button:not(:disabled)')];
@@ -4582,7 +4595,7 @@ function renderSelectionStatus() {
   const { selectedChanges, hiddenCount } = changeSelection();
   const scope = ui.changeFilter === 'staged'
     ? 'Staged filters the list only. Commit includes all working-tree changes in selected files.'
-    : 'Whole-file commit: includes all working-tree changes in selected files, even unstaged edits.';
+    : 'Whole-file commit: includes even unstaged edits.';
   return `<div class="commit-selection-status" role="status"><div class="commit-selection-counts" title="${selectedChanges.length ? scope : 'Select files to commit'}"><span class="commit-selection-total">${selectedChanges.length} ${selectedChanges.length === 1 ? 'file' : 'files'} selected</span>${hiddenCount ? `<span class="commit-selection-hidden">${hiddenCount} hidden by filters</span>` : ''}</div>${selectedChanges.length ? `<div class="commit-selection-actions"><button class="text-button rollback-selection" data-action="rollback-selected" title="Restore tracked changes to HEAD; move new files to Trash" ${ui.busy || hiddenCount ? 'disabled' : ''}>Rollback…</button>${hiddenCount ? '<button class="text-button" data-action="clear-change-filters">Clear filters</button>' : ''}<button class="text-button" data-action="${hiddenCount ? 'clear-hidden-selection' : 'clear-selection'}" ${ui.busy ? 'disabled' : ''}>${hiddenCount ? 'Remove hidden' : 'Clear'}</button></div>` : ''}</div>${hiddenCount ? '<div class="commit-selection-note warning">Hidden selections must be reviewed or removed.</div>' : ''}${selectedChanges.length ? `<div class="commit-selection-note commit-selection-scope">${scope}</div>` : ''}`;
 }
 
@@ -5504,6 +5517,7 @@ setInterval(() => {
 }, 60000);
 
 window.addEventListener('resize', () => {
+  positionContextMenu();
   positionPullMenu();
   positionHistoryActions();
   positionHistoryFilters();

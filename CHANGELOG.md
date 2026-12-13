@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Align toolbar and menu icons with VS Code. Place incoming and outgoing counts beside their arrows, wrap status hints when needed and keep the full counts in tooltips.
+- Group file, branch and commit actions. Open a context menu with Shift+F10 and use the displayed letter shortcuts. C copies a relative path, branch name or commit hash depending on the menu.
+- Improve light, dark and high-contrast selection states, graph lane spacing and merge markers.
+
 - Review individual hunks of a tracked text file and commit a subset while preserving other staged and working changes.
 - Browse revision paths across renames, open historical files and compare two revisions. Inspect full-file blame with search, line navigation and links to History.
 

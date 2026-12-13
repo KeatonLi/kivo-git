@@ -62,6 +62,10 @@ Changelist data is stored in the worktree's Git directory under `ideagit/changel
 - Multiple commit selection with Ctrl/Cmd-click, Shift-click, Shift-arrow keys or right-button dragging
 - A remembered focus mode that expands the commit graph; Blame navigation restores the detail pane automatically
 
+### Context menu shortcuts
+
+Right-click a file, branch or commit, or focus the row and press **Shift+F10**. With its menu open, **C** copies the relative path, branch name or commit hash. In the file menu, **D** opens the diff, **H** opens file history and **B** opens blame. Move with the arrow keys, use Home or End to jump, or press Escape to return. Letter shortcuts only apply while the menu has focus.
+
 ### Edit or reverse commits
 
 Use the Commit overflow menu to amend HEAD with a draft and selected whole files, or undo to the first parent while keeping the index and working files. For message-only changes, right-click HEAD in History. Undo needs a parent commit.
