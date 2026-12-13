@@ -22,13 +22,16 @@
   --kivo-accent: color-mix(in srgb, var(--accent) 72%, var(--kivo-cyan));
   --kivo-accent-soft: color-mix(in srgb, var(--kivo-accent) 11%, transparent);
   --kivo-line: color-mix(in srgb, var(--kivo-accent) 34%, var(--vscode-panel-border));
-  --kivo-list-font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable Text", "Segoe UI", sans-serif;
+  /* Use the same UI face in the tree, History, menus and text fields. */
+  --kivo-list-font-family: var(--vscode-font-family, system-ui), "PingFang SC", "Microsoft YaHei UI", "Noto Sans CJK SC", sans-serif;
+  --kivo-caption: 11px;
+  --kivo-label: 12px;
   --kivo-list-font-size: 13px;
-  --kivo-list-font-weight: 450;
+  --kivo-list-font-weight: 400;
 }
 
 * { box-sizing: border-box; }
-body { margin: 0; color: var(--vscode-foreground); background: var(--surface-base); font: 12px/1.4 var(--vscode-font-family); overflow: hidden; }
+body { margin: 0; color: var(--vscode-foreground); background: var(--surface-base); font: var(--kivo-label)/1.4 var(--kivo-list-font-family); overflow: hidden; }
 body[data-surface="changes"] { --surface-base: var(--vscode-sideBar-background, var(--vscode-panel-background)); }
 body[data-surface="history"] { --surface-base: var(--vscode-panel-background, var(--vscode-sideBar-background)); }
 button, textarea, input { font: inherit; color: inherit; }
@@ -553,7 +556,7 @@ body.commit-detail-resizing .commit-detail-splitter::after { top: 50%; transform
 .parity-mode .commit-toolbar .idea-toolbar-button { color: var(--vscode-foreground); }
 .parity-mode .commit-toolbar .publish-branch-button { display: inline-flex; align-items: center; width: auto; gap: 5px; padding: 0 6px; color: var(--vscode-textLink-foreground, var(--accent)); font-size: 11px; white-space: nowrap; }
 .commit-status-board { display: grid; flex: 0 0 auto; min-width: 0; padding: 3px 10px; border-bottom: 1px solid var(--vscode-panel-border, var(--border-subtle)); }
-.commit-status-row { --status-mark: var(--vscode-descriptionForeground, var(--muted)); display: grid; grid-template-columns: 46px 14px minmax(0, 1fr); align-items: center; gap: 5px; min-height: 17px; font-size: 11px; line-height: 1.3; }
+.commit-status-row { --status-mark: var(--vscode-descriptionForeground, var(--muted)); display: grid; grid-template-columns: 46px 14px minmax(0, 1fr); align-items: center; gap: 5px; min-height: 17px; font-size: var(--kivo-label); line-height: 1.3; }
 .commit-status-name { color: var(--vscode-descriptionForeground, var(--muted)); }
 .commit-status-row > .codicon { justify-self: center; color: var(--status-mark); font-size: 12px; }
 .commit-status-row > .codicon-circle-filled { font-size: 8px; }
@@ -562,7 +565,7 @@ body.commit-detail-resizing .commit-detail-splitter::after { top: 50%; transform
 .commit-status-row[data-tone="success"] { --status-mark: var(--vscode-gitDecoration-addedResourceForeground, var(--vscode-testing-iconPassed, var(--vscode-foreground))); }
 .commit-status-row[data-tone="warning"] { --status-mark: var(--vscode-editorWarning-foreground, var(--warning)); }
 .commit-status-row[data-tone="error"] { --status-mark: var(--vscode-errorForeground, var(--danger)); }
-.parity-mode .log-branch-row .branch-publish-status { flex: 0 0 auto; color: var(--muted); font-size: 9px; }
+.parity-mode .log-branch-row .branch-publish-status { flex: 0 0 auto; color: var(--muted); font-size: var(--kivo-caption); font-weight: 400; opacity: 1; }
 .parity-mode .commit-toolbar [data-action="branches"],
 .parity-mode .commit-toolbar [data-action="show-log"] { color: var(--vscode-textLink-foreground, var(--accent)); }
 .parity-mode .idea-toolbar-button .kivo-toolbar-mark { width: 14px; height: 14px; color: inherit; stroke-width: 1.8; }
@@ -625,8 +628,8 @@ body[data-surface="changes"] .content { background: var(--vscode-sideBar-backgro
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin: 5px 12px 3px;
-  padding: 1px 22px;
+  margin: 5px 11px 3px;
+  padding: 1px 0;
   border-radius: 3px;
   background: var(--idea-selection);
   color: var(--idea-selection-foreground);
@@ -641,9 +644,9 @@ body[data-surface="changes"] .content { background: var(--vscode-sideBar-backgro
 .parity-mode .commit-change-search kbd { color: var(--vscode-descriptionForeground, var(--muted)); font: 10px var(--vscode-font-family); }
 .parity-mode .commit-changes-heading small {
   min-width: 12px;
-  color: inherit;
-  font-size: 10px;
-  font-weight: 600;
+  color: var(--muted);
+  font-size: var(--kivo-caption);
+  font-weight: 400;
   text-align: right;
 }
 .parity-mode .commit-changes-tree {
@@ -681,7 +684,8 @@ body[data-surface="changes"] .content { background: var(--vscode-sideBar-backgro
   padding: 0 6px 0 18px;
   border-radius: 0;
 }
-.parity-mode .file-row.focused { box-shadow: inset 0 0 0 1px var(--accent); }
+.parity-mode .file-row.focused:has(:focus-visible) { box-shadow: inset 0 0 0 1px var(--accent); }
+.parity-mode .file-row.focused:not(:focus-within) { box-shadow: none; }
 .parity-mode .file-main { gap: 5px; padding: 2px 0; font-size: 11px; }
 .parity-mode .file-parent { font-size: 9px; }
 .parity-mode .check { width: 17px; height: 18px; }
@@ -813,8 +817,8 @@ body[data-surface="history"] .content { min-width: 0; background: var(--vscode-p
   width: auto;
   min-width: 26px;
   padding: 0 6px;
-  font-size: 11px;
-  font-weight: 500;
+  font-size: var(--kivo-label);
+  font-weight: 400;
   white-space: nowrap;
 }
 .parity-mode .log-action-toolbar .log-action-label { color: var(--vscode-foreground); }
@@ -888,7 +892,7 @@ body[data-surface="history"] .content { min-width: 0; background: var(--vscode-p
 .parity-mode .log-branch-search input { min-width: 0; flex: 1; border: 0; outline: 0; background: transparent; font-size: 11px; }
 .parity-mode .log-branch-tree { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 3px 4px 10px; }
 .log-current-branch { flex: 0 0 auto; padding: 7px 4px 5px; border-bottom: 1px solid var(--vscode-panel-border); }
-.log-current-branch > small { display: block; padding: 0 8px 3px; color: var(--muted); font-size: 10px; }
+.log-current-branch > small { display: block; padding: 0 8px 3px; color: var(--muted); font-size: var(--kivo-caption); }
 .log-current-branch .log-branch-row { min-height: 28px; }
 .detached-checkout { display: flex; gap: 6px; padding: 4px 8px; color: var(--muted); }
 .history-selection-bar { display: flex; flex: 0 0 auto; align-items: center; gap: 8px; min-width: 0; min-height: 30px; padding: 2px 10px; border-bottom: 1px solid var(--vscode-panel-border); background: color-mix(in srgb, var(--accent) 9%, var(--surface-base)); font-size: 11px; }
@@ -1284,7 +1288,7 @@ body[data-surface="history"] .content { min-width: 0; background: var(--vscode-p
   padding: 4px 8px 4px 12px;
   border-bottom: 1px solid var(--vscode-panel-border, var(--border-subtle));
 }
-.parity-mode .commit-detail-caption { color: var(--muted); font-size: 11px; font-weight: 500; }
+.parity-mode .commit-detail-caption { color: var(--muted); font-size: var(--kivo-label); font-weight: 500; }
 /* Keep the split usable when the VS Code bottom panel is shallow. Only the
    two sections scroll; their combined minimum must leave room to drag. */
 .parity-mode .commit-detail > :is(.commit-metadata, .commit-files-panel) {
@@ -1427,7 +1431,7 @@ body.vscode-high-contrast-light .file-row.selected { outline: 1px solid var(--vs
 .parity-mode .idea-toolbar-button:active:not(:disabled) { transform: none; background: color-mix(in srgb, var(--vscode-toolbar-hoverBackground) 82%, var(--vscode-foreground) 18%); }
 .parity-mode .tool-count { animation: none; box-shadow: none; }
 .parity-mode .outgoing-count .tool-count { background: var(--vscode-badge-background, var(--kivo-accent)); color: var(--vscode-badge-foreground, #fff); }
-.parity-mode .commit-changes-heading { border-bottom: 1px solid var(--vscode-panel-border, var(--border-subtle)); background: transparent; color: var(--vscode-foreground); box-shadow: none; }
+.parity-mode .commit-changes-heading { border-bottom: 1px solid var(--vscode-panel-border, var(--border-subtle)); background: transparent; color: var(--vscode-foreground); box-shadow: none; font-weight: 600; }
 .parity-mode .active-list .list-heading { background: transparent; box-shadow: inset 2px 0 0 color-mix(in srgb, var(--kivo-accent) 68%, transparent); }
 .parity-mode .file-row { transition: background 100ms ease, box-shadow 100ms ease, opacity 120ms ease; }
 .parity-mode .file-row:hover { transform: none; background: var(--idea-hover); box-shadow: none; }
@@ -1480,20 +1484,23 @@ body.vscode-high-contrast-light .file-row.selected { outline: 1px solid var(--vs
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  background: color-mix(in srgb, var(--vscode-sideBar-background) 96%, var(--vscode-foreground) 4%);
+  background: var(--surface-base);
 }
 .parity-mode .commit-upper .commit-toolbar,
 .parity-mode .commit-upper .commit-changes-tree,
 .parity-mode .commit-upper .commit-panel { background: transparent; }
-.parity-mode .commit-upper .commit-changes-heading { font-size: 12px; letter-spacing: .025em; }
+.parity-mode .commit-upper .commit-changes-heading { font-size: var(--kivo-label); letter-spacing: 0; }
 .parity-mode .commit-upper .list-name,
 .parity-mode .commit-upper .file-main { font-size: var(--kivo-list-font-size); }
 .parity-mode .commit-upper .file-main { font-weight: var(--kivo-list-font-weight); }
 .parity-mode .commit-upper .file-parent { font-size: 11px; font-weight: 400; }
-.parity-mode .commit-upper .file-name { flex: 0 1 auto; }
-.parity-mode .commit-upper .file-parent { flex: 0 4 auto; max-width: 40%; }
-.parity-mode .commit-upper .file-row { border-radius: 5px; margin: 0 4px; padding-left: 8px; }
-.file-mixed-state { flex: 0 0 auto; padding: 1px 4px; border-radius: 3px; border: 1px solid currentColor; color: inherit; font-size: 10px; line-height: 1.2; white-space: nowrap; }
+.parity-mode .commit-upper .file-name { flex: 0 0 auto; max-width: calc(100% - 32px); }
+.parity-mode .commit-upper .file-parent { flex: 0 1 auto; max-width: 32%; }
+@media (max-width: 300px) {
+  .parity-mode .commit-upper .file-parent { display: none; }
+}
+.parity-mode .commit-upper .file-row { border-radius: 3px; margin: 0 4px; padding-left: 8px; }
+.file-mixed-state { flex: 0 0 auto; padding: 1px 4px; border-radius: 3px; border: 0; color: inherit; font-size: var(--kivo-caption); line-height: 1.2; white-space: nowrap; background: var(--surface-soft); }
 .parity-mode .commit-upper .commit-panel {
   border-top: 1px solid var(--vscode-panel-border, var(--border-subtle));
   padding: 4px 10px 8px;
@@ -1503,8 +1510,8 @@ body.vscode-high-contrast-light .file-row.selected { outline: 1px solid var(--vs
   min-height: 0;
   padding: 5px 8px;
   border: 1px solid color-mix(in srgb, var(--vscode-input-border, var(--vscode-foreground)) 70%, transparent);
-  border-radius: 4px;
-  font-size: 12px;
+  border-radius: 3px;
+  font-size: var(--kivo-list-font-size);
   line-height: 1.5;
 }
 .parity-mode .commit-panel-splitter { flex-basis: 12px; min-height: 12px; }
@@ -1524,15 +1531,15 @@ body.commit-panel-resizing .commit-panel-splitter::before { opacity: 1; backgrou
 .parity-mode .commit-panel.message-collapsed textarea { padding-block: 0; border-block-width: 0; }
 .commit-message-heading { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; min-height: 24px; }
 .parity-mode .commit-message-tool { width: 22px; height: 22px; flex: 0 0 22px; }
-.commit-message-label { display: inline-flex; align-items: center; gap: 3px; padding: 0; flex: 0 0 auto; background: transparent; color: var(--vscode-foreground); font-size: 11px; font-weight: 600; cursor: pointer; }
+.commit-message-label { display: inline-flex; align-items: center; gap: 3px; padding: 0; flex: 0 0 auto; background: transparent; color: var(--vscode-foreground); font-size: var(--kivo-label); font-weight: 600; cursor: pointer; }
 .commit-message-label .codicon { font-size: 12px; }
-.commit-message-hint { color: var(--vscode-descriptionForeground); font-size: 10px; font-weight: 400; }
+.commit-message-hint { color: var(--vscode-descriptionForeground); font-size: var(--kivo-caption); font-weight: 400; }
 .commit-message-label:focus-visible { outline: 1px solid var(--accent); outline-offset: 2px; }
 .parity-mode .commit-actions > button { white-space: nowrap; }
 .parity-mode .commit-selection-status button { font-size: 10px; }
 .parity-mode .commit-selection-note { font-size: 10px; }
 .parity-mode .commit-repository-label { flex: 1; width: auto; }
-.commit-header-branch { grid-column: 1 / -1; display: flex; align-items: center; gap: 7px; min-width: 0; min-height: 26px; padding: 3px 5px; border-radius: 3px; background: var(--surface-soft); color: var(--vscode-foreground); font-size: 12px; font-weight: 500; text-align: start; cursor: pointer; }
+.commit-header-branch { grid-column: 1 / -1; display: flex; align-items: center; gap: 7px; min-width: 0; min-height: 26px; padding: 3px 5px; border-radius: 3px; background: var(--surface-soft); color: var(--vscode-foreground); font-size: var(--kivo-list-font-size); font-weight: var(--kivo-list-font-weight); text-align: start; cursor: pointer; }
 .commit-header-branch .codicon { flex: none; color: var(--vscode-textLink-foreground, var(--accent)); }
 .commit-header-branch .checkout-branch-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .commit-header-branch .commit-branch-chevron { color: var(--muted); font-size: 12px; }
@@ -1563,11 +1570,9 @@ body.commit-panel-resizing .commit-panel-splitter::before { opacity: 1; backgrou
 .skeleton-row:nth-child(even) i { width: 48%; }
 .skeleton-message { height: 64px; border: 1px solid var(--border-subtle); border-radius: 4px; }
 body.commit-panel-resizing textarea { transition: none !important; }
-.parity-mode .log-branch-group[data-branch-group-section="local"] { background: color-mix(in srgb, var(--vscode-charts-blue, var(--kivo-accent)) 6%, var(--vscode-sideBar-background, var(--surface-base))); }
-.parity-mode .log-branch-group[data-branch-group-section="remote"] { background: color-mix(in srgb, var(--vscode-charts-green, var(--kivo-cyan)) 5%, var(--vscode-sideBar-background, var(--surface-base))); }
 .parity-mode .commit-upper .commit-actions { gap: 7px; }
 .parity-mode .commit-upper .primary-button,
-.parity-mode .commit-upper .commit-push-button { height: 30px; border-radius: 5px; font-size: 11px; }
+.parity-mode .commit-upper .commit-push-button { height: 30px; border-radius: 3px; font-size: var(--kivo-label); font-weight: 500; }
 .parity-mode .commit-zone-splitter {
   flex: 0 0 6px;
   position: relative;
@@ -1591,7 +1596,8 @@ body.commit-zone-resizing, body.commit-zone-resizing * { cursor: row-resize !imp
 .parity-mode .commit-lower {
   flex: 0 1 auto;
   min-height: 33px;
-  max-height: min(224px, 32%, max(33px, calc(100% - 300px)));
+  /* Leave space for three grouped files on short sidebars and one recent row. */
+  max-height: min(224px, 32%, max(70px, calc(100% - 452px)));
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -1627,16 +1633,16 @@ body.commit-zone-resizing, body.commit-zone-resizing * { cursor: row-resize !imp
   height: 30px;
   padding: 0 11px;
   color: var(--vscode-foreground);
-  font-size: 10px;
-  font-weight: 650;
-  letter-spacing: .06em;
-  text-transform: uppercase;
+  font-size: var(--kivo-label);
+  font-weight: 600;
+  letter-spacing: 0;
+  text-transform: none;
 }
-.parity-mode .commit-lower-heading button { padding: 4px 0; background: transparent; cursor: pointer; font-size: 10px; }
-.parity-mode .commit-recent-toggle { min-width: 0; display: inline-flex; align-items: center; gap: 5px; color: var(--vscode-foreground); font-weight: 650; letter-spacing: .06em; text-transform: uppercase; }
+.parity-mode .commit-lower-heading button { padding: 4px 0; background: transparent; cursor: pointer; font-size: inherit; }
+.parity-mode .commit-recent-toggle { min-width: 0; display: inline-flex; align-items: center; gap: 5px; color: var(--vscode-foreground); font-weight: inherit; letter-spacing: 0; text-transform: none; }
 .parity-mode .commit-recent-toggle .codicon { flex: 0 0 12px; font-size: 12px; }
 .parity-mode .commit-recent-toggle span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.parity-mode .commit-recent-view-all { flex: 0 0 auto; margin-left: auto; color: var(--vscode-textLink-foreground, var(--accent)); font-weight: 500; }
+.parity-mode .commit-recent-view-all { flex: 0 0 auto; margin-left: auto; color: var(--vscode-textLink-foreground, var(--accent)); font-weight: 400; font-size: var(--kivo-caption); }
 .parity-mode .commit-recent-view-all:hover { text-decoration: underline; }
 .parity-mode .commit-lower-heading button:focus-visible { outline: 1px solid var(--vscode-focusBorder, var(--accent)); outline-offset: 2px; }
 .parity-mode .commit-recent-list { min-height: 0; overflow-y: auto; padding: 0 8px 4px; scrollbar-width: thin; }
@@ -1648,7 +1654,7 @@ body.commit-zone-resizing, body.commit-zone-resizing * { cursor: row-resize !imp
   grid-template-columns: 14px minmax(0, 1fr);
   align-items: center;
   gap: 5px;
-  padding: 1px 5px;
+  padding: 1px 5px 2px;
   border: 0;
   border-radius: 3px;
   background: transparent;
@@ -1661,10 +1667,10 @@ body.commit-zone-resizing, body.commit-zone-resizing * { cursor: row-resize !imp
 .parity-mode .commit-recent-node { position: relative; width: 7px; height: 7px; margin-left: 3px; border: 1px solid var(--vscode-textLink-foreground, var(--accent)); border-radius: 50%; background: var(--vscode-sideBar-background, var(--surface-base)); }
 .parity-mode .commit-recent-entry:nth-child(2) .commit-recent-node { background: var(--vscode-textLink-foreground, var(--accent)); }
 .parity-mode .commit-recent-row[aria-expanded="true"] { background: var(--vscode-list-hoverBackground, var(--idea-hover)); }
-.parity-mode .commit-recent-copy { min-width: 0; display: flex; flex-direction: column; gap: 0; }
-.parity-mode .commit-recent-copy strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; line-height: 16px; font-weight: 550; }
+.parity-mode .commit-recent-copy { min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.parity-mode .commit-recent-copy strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--kivo-list-font-size); line-height: 18px; font-weight: var(--kivo-list-font-weight); }
 .parity-mode .commit-recent-row[aria-expanded="true"] .commit-recent-copy strong { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; overflow-wrap: anywhere; }
-.parity-mode .commit-recent-meta { min-width: 0; display: flex; align-items: baseline; gap: 6px; color: var(--vscode-descriptionForeground, var(--muted)); font-size: 10px; line-height: 1.3; }
+.parity-mode .commit-recent-meta { min-width: 0; display: flex; align-items: baseline; gap: 6px; color: var(--vscode-descriptionForeground, var(--muted)); font-size: var(--kivo-caption); line-height: 14px; }
 .parity-mode .commit-recent-meta code { display: none; flex: 0 0 auto; padding: 0; border: 0; background: transparent; color: inherit; font: 10px var(--vscode-editor-font-family, Consolas, monospace); }
 .parity-mode .commit-recent-author { min-width: 0; flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .parity-mode .commit-recent-row time { flex: 0 0 auto; font-variant-numeric: tabular-nums; text-align: right; }
@@ -1690,13 +1696,13 @@ body.commit-zone-resizing, body.commit-zone-resizing * { cursor: row-resize !imp
 .parity-mode .commit-recent-empty { padding: 6px 13px 12px; color: var(--muted); font-size: 11px; }
 /* The same outgoing state in the full history and compact recent list. */
 .parity-mode { --unpushed-color: var(--vscode-charts-green, #73c991); }
-.parity-mode .graph-row.unpushed, .parity-mode .commit-recent-row.unpushed { background: color-mix(in srgb, var(--unpushed-color) 8%, transparent); box-shadow: inset 2px 0 var(--unpushed-color); }
-.parity-mode .graph-row.unpushed:hover, .parity-mode .commit-recent-row.unpushed:hover { background: color-mix(in srgb, var(--unpushed-color) 14%, var(--vscode-list-hoverBackground, var(--idea-hover))); }
+.parity-mode.vscode-light { --unpushed-color: color-mix(in srgb, var(--vscode-charts-green, #198754) 65%, var(--vscode-foreground)); }
+.parity-mode .graph-row.unpushed:hover, .parity-mode .commit-recent-row.unpushed:hover { background: var(--idea-hover); }
 .parity-mode .graph-row.unpushed.selected { background: var(--idea-selection); }
 .parity-mode .graph-row.unpushed .graph-node { fill: var(--unpushed-color); stroke: var(--unpushed-color); }
 .parity-mode .graph-row.unpushed.selected .graph-node { stroke: var(--surface-base); }
 .parity-mode .commit-recent-row.unpushed .commit-recent-node { background: var(--unpushed-color); border-color: var(--unpushed-color); }
-.unpushed-badge { display: inline-flex; align-items: center; flex: 0 0 auto; gap: 2px; padding: 1px 4px; border-radius: 3px; color: var(--unpushed-color); background: color-mix(in srgb, var(--unpushed-color) 12%, var(--vscode-sideBar-background, var(--surface-base))); font-size: 10px; line-height: 13px; font-weight: 500; white-space: nowrap; }
+.unpushed-badge { display: inline-flex; align-items: center; flex: 0 0 auto; gap: 2px; padding: 0; border-radius: 3px; color: var(--unpushed-color); background: transparent; font-size: var(--kivo-caption); line-height: 13px; font-weight: 400; white-space: nowrap; }
 .unpushed-badge .codicon { font-size: 10px; }
 .parity-mode .commit-recent-row.unpushed:focus-visible { outline: 1px solid var(--vscode-focusBorder, var(--accent)); outline-offset: -1px; }
 /* Keep everyday Commit actions visible; give less frequent actions readable names. */
@@ -1747,8 +1753,8 @@ body.commit-zone-resizing, body.commit-zone-resizing * { cursor: row-resize !imp
   min-height: 20px;
   padding: 1px 20px 1px 29px;
   color: var(--vscode-descriptionForeground, var(--muted));
-  font-size: 10px;
-  font-weight: 600;
+  font-size: var(--kivo-caption);
+  font-weight: 500;
 }
 .parity-mode .file-group-heading.untracked-group { margin-top: 3px; border-top: 1px solid var(--border-subtle); }
 .parity-mode .file-row.modified { --file-change-color: var(--vscode-gitDecoration-modifiedResourceForeground, var(--warning)); }
@@ -1757,7 +1763,9 @@ body.commit-zone-resizing, body.commit-zone-resizing * { cursor: row-resize !imp
 .parity-mode .file-row.deleted { --file-change-color: var(--vscode-gitDecoration-deletedResourceForeground, var(--danger)); }
 .parity-mode .file-row.renamed { --file-change-color: var(--vscode-gitDecoration-renamedResourceForeground, var(--warning)); }
 .parity-mode .file-row.conflict { --file-change-color: var(--vscode-gitDecoration-conflictingResourceForeground, var(--danger)); }
-.parity-mode .file-row .file-name { color: var(--file-change-color, var(--vscode-foreground)); }
+.parity-mode .file-row .file-name { color: color-mix(in srgb, var(--file-change-color, var(--vscode-foreground)) 50%, var(--vscode-foreground)); }
+.parity-mode:is(.vscode-high-contrast, .vscode-high-contrast-light) .file-row .file-name,
+.parity-mode .file-row.conflict .file-name { color: var(--file-change-color, var(--vscode-foreground)); }
 .parity-mode .log-action-toolbar [aria-pressed="true"] { color: var(--kivo-accent); background: var(--vscode-toolbar-activeBackground, var(--vscode-toolbar-hoverBackground)); }
 .parity-mode .log-workspace.history-focus {
   grid-template-columns: minmax(0, 1fr);
@@ -1984,8 +1992,8 @@ body.commit-zone-resizing, body.commit-zone-resizing * { cursor: row-resize !imp
 .parity-mode .log-history-pane .log-column-header [data-log-column=commit] { color:var(--vscode-foreground); font-weight:600; }
 .parity-mode .log-history-pane .log-author,.parity-mode .log-history-pane .log-date { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:11px; font-weight:400; }
 .parity-mode .log-history-pane .log-time-full { display:none; }.parity-mode .log-history-pane .log-time-compact { display:inline; }
-.parity-mode .log-history-pane .graph-commit strong { font-weight:600; font-size:var(--kivo-list-font-size); }
-.parity-mode .log-history-pane .merge-row .graph-commit strong { font-weight:500; }
+.parity-mode .log-history-pane .graph-commit strong { font-weight: var(--kivo-list-font-weight); font-size:var(--kivo-list-font-size); }
+.parity-mode .log-history-pane .graph-row.selected .graph-commit strong { font-weight: 500; }
 .parity-mode .log-history-pane .graph-row.selected strong { color:inherit; }
 .parity-mode .log-history-pane .graph-edge { stroke:color-mix(in srgb,var(--muted) 65%,var(--lane-color,var(--accent))); stroke-width:1.5; opacity:.79; }
 .parity-mode .log-history-pane .graph-edge.through { opacity:.62; }
@@ -1999,8 +2007,8 @@ body.commit-zone-resizing, body.commit-zone-resizing * { cursor: row-resize !imp
 .commit-row-menu:hover { background:var(--vscode-toolbar-hoverBackground,var(--idea-hover)); }
 @media(prefers-reduced-motion:no-preference){.commit-row-menu { transition:opacity 100ms ease-out; }}
 .parity-mode .log-workspace .commit-detail-head { display: block; margin: 0; }
-.parity-mode .log-workspace .commit-detail-head strong { font-size: calc(var(--kivo-list-font-size) + 1px); font-weight: 650; line-height: 1.35; white-space: pre-wrap; overflow-wrap: anywhere; text-wrap: pretty; }
-.parity-mode .log-workspace .commit-body { padding-top: 8px; border-top: 1px solid var(--history-divider, var(--border-subtle)); font-size: 12px; line-height: 1.5; }
+.parity-mode .log-workspace .commit-detail-head strong { font-size: calc(var(--kivo-list-font-size) + 1px); font-weight: 600; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; text-wrap: pretty; }
+.parity-mode .log-workspace .commit-body { padding-top: 8px; border-top: 1px solid var(--history-divider, var(--border-subtle)); font-size: var(--kivo-list-font-size); line-height: 1.55; }
 .parity-mode .log-history-pane .graph-row { height:auto; min-height:var(--graph-row-height); }
 .parity-mode .log-history-pane .graph-commit { display:flex; flex-direction:column; align-items:stretch; justify-content:center; gap:2px; padding:3px 8px; }
 .parity-mode .log-history-pane .log-subject { display:flex; align-items:center; gap:5px; }
@@ -2012,7 +2020,7 @@ body.commit-zone-resizing, body.commit-zone-resizing * { cursor: row-resize !imp
 @container (max-width:170px) { .parity-mode .log-history-pane .log-subject:has(.log-head-badge) { gap:3px; } }
 [data-commit-subject] { display:block; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .commit-subject-preview { position:fixed; z-index:90; width:max-content; max-width:min(36rem,calc(100vw - 16px)); padding:5px 8px; border:1px solid var(--vscode-editorHoverWidget-border,var(--vscode-widget-border,var(--border-subtle))); border-radius:var(--radius-md); background:var(--vscode-editorHoverWidget-background,var(--surface-base)); color:var(--vscode-editorHoverWidget-foreground,var(--vscode-foreground)); box-shadow:var(--shadow-popover); font-size:12px; line-height:1.4; overflow-wrap:anywhere; pointer-events:none; }
-.parity-mode .log-history-pane .graph-commit .log-meta { display:flex; flex-wrap:wrap; align-items:baseline; min-width:0; gap:2px 8px; line-height:1.35; }
+.parity-mode .log-history-pane .graph-commit .log-meta { display:flex; flex-wrap:wrap; align-items: center; min-width:0; gap:2px 8px; line-height:1.35; }
 .parity-mode .log-history-pane .log-meta :is(.log-author,.log-date) { max-width:100%; padding:0; white-space:normal; overflow-wrap:anywhere; text-align:start; }
 .parity-mode .log-history-pane .log-meta code { flex:none; font-size:inherit; font-family:var(--vscode-editor-font-family, monospace); }
 .parity-mode .log-history-pane .log-meta .log-date { margin-inline-start:auto; text-align:end; font-variant-numeric:tabular-nums; white-space:nowrap; }
@@ -2026,7 +2034,7 @@ body.commit-zone-resizing, body.commit-zone-resizing * { cursor: row-resize !imp
 .parity-mode .log-workspace { --history-divider:color-mix(in srgb,var(--vscode-panel-border,var(--border-subtle)) 70%,transparent); }
 .parity-mode .log-workspace :is(.log-column-header,.commit-detail-toolbar) { border-color:var(--history-divider); }
 .parity-mode:not(.log-resizing):not(.log-detail-resizing) .log-workspace :is(.log-splitter,.log-detail-splitter):not(:hover):not(:focus-visible)::after { background:var(--history-divider); }
-.parity-mode .log-history-pane .log-column-header [data-log-column=commit] { padding-inline-start:8px; }
+.parity-mode .log-history-pane .log-column-header [data-log-column=commit] { padding-inline-start:8px; font-weight: 500; color: var(--muted); }
 @media(forced-colors:active){.parity-mode .log-history-pane .graph-edge{stroke:CanvasText;opacity:1}.graph-row.selected{outline:1px solid Highlight;outline-offset:-1px}}
 
 /* Keep unresolved files ahead of the recent-commit preview in short sidebars. */

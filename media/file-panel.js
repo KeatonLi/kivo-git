@@ -33,11 +33,12 @@ function timeline(data) {
   if (!data.append) from = undefined;
   if (!data.items.length) main.append(node('p','No commits for this path on HEAD.'));
   data.items.forEach((r,index) => {
-    const row = node('article');
+    const row = node('article',null,'revision');
+    if (from === r.hash) row.classList.add('origin');
     const info = { index, hash:r.hash };
     const line = node('div',null,'bar');
     line.append(showHash(r), node('strong',r.subject), node('small',r.author + ' · ' + new Date(r.date).toLocaleString()));
-    const actions = node('div',null,'bar');
+    const actions = node('div',null,'bar actions');
     actions.append(button('Diff', () => post('diff',info)),
       button('Compare with working tree', () => post('diff',{...info,working:true})));
     if (r.status !== 'D') actions.append(button('Open revision', () => post('open',info)));
@@ -49,7 +50,9 @@ function timeline(data) {
       timeline({...data, append:true});
       window.scrollTo(0,top);
     }), button('Copy hash', () => post('copy',info)));
-    row.append(line, node('p',r.status + '  ' + (r.previous ? r.previous + ' → ' : '') + r.path), actions);
+    const path = node('p');
+    path.append(node('span',r.status,'status'), (r.previous ? r.previous + ' → ' : '') + r.path);
+    row.append(line,path,actions);
     main.append(row);
   });
   if (data.more) main.append(button('Load older revisions', () => load(mode,true),'primary'));
@@ -60,8 +63,10 @@ function blame({rows,line}) {
   let page = Math.floor((Math.min(rows.length || 1,line)-1)/size), matches = rows;
   const search = node('input'), jump = node('input'), tools = node('div',null,'bar');
   search.type = 'search';
+  search.setAttribute('aria-label','Search blame');
   search.placeholder = 'Author, hash, subject or code';
   jump.type = 'number';
+  jump.setAttribute('aria-label','Go to line');
   jump.min = 1;
   jump.max = rows.length;
   jump.placeholder = 'Line';
@@ -109,6 +114,7 @@ function hunks(data) {
   const message = node('textarea');
   message.value = draft;
   message.placeholder = 'Commit message';
+  message.setAttribute('aria-label',message.placeholder);
   const submit = button('', () => post('submit',{ids:[...ids],message:draft}),'primary');
   function update() {
     draft = message.value;
@@ -137,9 +143,15 @@ window.addEventListener('message', ({data}) => {
   if (data.type === 'loading') {
     mode = data.mode;
     draft = data.draft ?? draft;
-    header.replaceChildren(node('strong',data.file));
-    for (const [key,label] of Object.entries(tabs)) header.append(button(label,()=>load(key),key === mode ? 'primary' : ''));
-    header.append(button('Refresh',()=>load(mode)));
+    const title = node('strong',data.file);
+    title.title = data.file;
+    const nav = node('nav');
+    for (const [key,label] of Object.entries(tabs)) {
+      const tab = button(label,()=>load(key));
+      tab.setAttribute('aria-pressed',String(key === mode));
+      nav.append(tab);
+    }
+    header.replaceChildren(title,nav,button('Refresh',()=>load(mode)));
     main.replaceChildren(node('p','Loading…'));
     return;
   }
