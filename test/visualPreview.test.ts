@@ -11,7 +11,7 @@ describe('visual parity fixture', () => {
     expect(fixture).toContain('/media/graph-layout.js');
     expect(fixture).toContain('/media/main.js');
     expect(fixture).toContain("get('surface') === 'changes' ? 'changes' : 'history'");
-    expect(fixture).toContain("message.type === 'commitDetails' || message.type === 'recentCommitDetails'");
+    expect(fixture).toContain("message.type === 'commitDetails' || message.type === 'pushCommitDetails'");
     expect(fixture).toContain('type: message.type');
   });
 

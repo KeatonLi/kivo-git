@@ -15,7 +15,7 @@ describe('History pagination gesture', () => {
     const list = { scrollTop: 12, clientHeight: 180, scrollHeight: 2000, isConnected: true,
       querySelector: () => ({ dataset: { windowStart: '0', windowEnd: '20' } }) };
     const scroll = runInNewContext(`${source.slice(start, end)}\nonGraphScroll`, {
-      ui, GRAPH_BOTTOM_EPSILON: 2, graphScrollFrame: undefined,
+      ui, GRAPH_ROW_HEIGHT: 44, graphScrollFrame: undefined,
       requestAnimationFrame: (callback: () => void) => { frame = callback; return 1; },
       graphRenderWindow: () => ({ start: 1, end: 21 }), graphCommits: () => [],
       render, restoreGraphScroll, requestMoreHistory: vi.fn()
@@ -29,7 +29,7 @@ describe('History pagination gesture', () => {
     expect(restoreGraphScroll).not.toHaveBeenCalled();
   });
 
-  it('loads only when the scrollable commit list reaches its bottom', async () => {
+  it('prefetches within one and a half screens, only for a scrolled list', async () => {
     const source = await readFile(path.join(process.cwd(), 'media', 'main.js'), 'utf8');
     const start = source.indexOf('function onGraphScroll(');
     const end = source.indexOf('\nfunction reachableCommitHashes(', start);
@@ -37,17 +37,16 @@ describe('History pagination gesture', () => {
     const scroll = runInNewContext(`${source.slice(start, end)}\nonGraphScroll`, {
       ui: { graphScrollTop: 0 },
       GRAPH_ROW_HEIGHT: 30,
-      GRAPH_BOTTOM_EPSILON: 2,
       graphScrollFrame: undefined,
       requestAnimationFrame: () => 1,
       requestMoreHistory
     }) as (event: { currentTarget: { scrollTop: number; scrollHeight: number; clientHeight: number } }) => void;
 
-    scroll({ currentTarget: { scrollTop: 817, clientHeight: 180, scrollHeight: 1000 } });
+    scroll({ currentTarget: { scrollTop: 549, clientHeight: 180, scrollHeight: 1000 } });
     expect(requestMoreHistory).not.toHaveBeenCalled();
-    scroll({ currentTarget: { scrollTop: 820, clientHeight: 180, scrollHeight: 1000 } });
+    scroll({ currentTarget: { scrollTop: 550, clientHeight: 180, scrollHeight: 1000 } });
     expect(requestMoreHistory).toHaveBeenCalledOnce();
-    expect(requestMoreHistory).toHaveBeenCalledWith(820);
+    expect(requestMoreHistory).toHaveBeenCalledWith(550);
     scroll({ currentTarget: { scrollTop: 0, clientHeight: 180, scrollHeight: 180 } });
     expect(requestMoreHistory).toHaveBeenCalledOnce();
   });

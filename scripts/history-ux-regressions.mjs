@@ -99,7 +99,7 @@ async function verifyScopedVirtualHistory(page, openSurface) {
     assert.ok(result.gap <= 1, `${label}: virtual rows must cover the visible list (${JSON.stringify(result)})`);
     return result;
   };
-  assert.match(await page.locator('.log-result-count').textContent(), /160 of 160 loaded/);
+  assert.match(await page.locator('.log-result-count').textContent(), /160\+ loaded/);
   for (const position of [2500, 4600, 1750, 5950]) {
     await list.evaluate((node, top) => { node.scrollTop = top; }, position);
     await viewportCoverage(`fast scroll to ${position}`);

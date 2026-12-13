@@ -271,7 +271,7 @@ try {
   const emptyList = page.locator('.file-list.empty');
   assert.match(await page.locator('.commit-empty-list').textContent(), /Working tree clean/);
   assert.equal(await page.locator('[data-commit-status="commit"]').count(), 0, 'Clean status appears once rather than in both the status bar and changes list.');
-  assert.ok((await page.locator('.commit-empty-list').boundingBox()).height <= 38, 'Clean status should not look like a second empty panel.');
+  assert.ok(await page.locator('.commit-changes-tree').evaluate(tree => tree.clientHeight >= innerHeight / 3), 'A clean worktree should still fill the upper pane.');
   assert.equal(await emptyList.count(), 1, 'The empty changelist should remain a valid drop target.');
   assert.ok((await emptyList.evaluate((element) => element.getBoundingClientRect().height)) <= 4, 'An idle empty changelist should not reserve visible blank space.');
   const idleHint = await emptyList.evaluate((element) => getComputedStyle(element, '::after').content);
@@ -298,139 +298,42 @@ try {
   await page.getByRole('checkbox', { name: 'Select matching files in Default Changelist', exact: true }).uncheck();
   assert.equal(await page.locator('[data-select]:checked').count(), 0);
   assert.equal(await page.locator('.workspace-brief').count(), 0, 'The Commit view should leave repository status to History.');
-  assert.equal(await page.locator('.commit-repository-context').count(), 0, 'The lower area should show recent commits without redundant status cards.');
-  assert.match(await page.locator('.commit-recent').textContent(), /Recent commits/);
-  assert.equal(await page.locator('[data-recent-commit]').count(), 5, 'Recent context should show five commits by default.');
-  assert.equal(await page.locator('[data-action="toggle-recent-count"]').count(), 0, 'Five commits should not require another expansion control.');
-  const compactRecentHeight = (await page.locator('.commit-lower').boundingBox()).height;
-  assert.equal(await page.locator('#kivo-recent-list').evaluate(list => [...list.querySelectorAll('[data-recent-commit]')].every(row => row.getBoundingClientRect().bottom <= list.getBoundingClientRect().bottom)), true, 'All five recent commits must be visible in a normal sidebar.');
-  assert.equal(await page.locator('.commit-recent-row.unpushed .unpushed-badge').count(), 3, 'Exact outgoing commits should have a visible marker in Recent commits.');
-  assert.match(await page.locator('.commit-recent-row.unpushed .unpushed-badge').first().getAttribute('title'), /origin\/feature\/keaton\/ACKk8s/);
+  assert.equal(await page.locator('.commit-lower, [data-recent-commit], [data-commit-zone-splitter]').count(), 0);
+  assert.equal(await page.locator('.commit-upper > [role="separator"]').count(), 1);
   assert.equal(await page.locator('.commit-header-branch .checkout-branch-label').textContent(), 'feature/keaton/ACKk8s');
-  assert.match(await page.locator('.commit-recent-row time').first().textContent(), /^(\d{2}:\d{2}|\d{2}-\d{2})$/);
-  assert.match(await page.locator('.commit-recent-row time').first().getAttribute('title'), /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/);
   assert.equal(await page.locator('.commit-changes-heading small').textContent(), '3 files');
   assert.equal(await page.locator('.list-heading .count').count(), 0, 'One changelist should not repeat the total count.');
   assert.equal(await page.locator('.file-group-heading').textContent(), 'Tracked', 'One file group should not repeat the total count.');
-  assert.ok((await page.locator('.commit-lower').boundingBox()).height <= 288, 'Recent commits should fit their content instead of reserving a large empty panel.');
   await page.locator('#commit-message').fill('Keep this draft');
   const unselectedColor = await page.locator('.file-row .file-name').first().evaluate((element) => getComputedStyle(element).color);
   await page.locator('[data-select]').first().check({ force: true });
   const selectedColor = await page.locator('.file-row.selected .file-name').evaluate((element) => getComputedStyle(element).color);
   assert.equal(selectedColor, unselectedColor, 'Selection must retain the file change color.');
-  await page.getByRole('button', { name: 'Collapse recent commits', exact: true }).click();
-  assert.equal(await page.locator('.commit-recent-list').isVisible(), false);
-  assert.equal(await page.locator('#commit-message').inputValue(), 'Keep this draft', 'Collapsing recent commits must preserve the draft.');
-  assert.equal(await page.locator('[data-select]:checked').count(), 1, 'Collapsing recent commits must preserve the selection.');
-  assert.ok((await page.locator('.commit-lower').boundingBox()).height <= 34, 'Collapsed history should occupy only its heading.');
-  await page.getByRole('button', { name: 'Expand recent commits', exact: true }).click();
+  const editorSize = () => page.locator('#commit-message').evaluate(editor => Math.round(editor.getBoundingClientRect().height));
+  const measureCommit = () => page.evaluate(async () => {
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    const box = selector => document.querySelector(selector).getBoundingClientRect();
+    return { files: box('.commit-changes-tree').height, split: box('.commit-panel-splitter').top,
+      bottom: box('.commit-panel').bottom, editor: box('#commit-message').height, overflow: document.documentElement.scrollWidth > innerWidth };
+  });
   await page.locator('[data-select]').first().uncheck({ force: true });
-  await page.locator('#commit-message').fill('');
-  await page.locator('[data-recent-commit]').first().click();
-  await page.waitForSelector('[data-recent-file]');
-  assert.equal(await page.locator('.commit-recent-preview').count(), 1, 'A recent commit should expand changed files in place.');
-  assert.ok((await page.locator('.commit-lower').boundingBox()).height >= compactRecentHeight + 40, 'Opening details must make additional room instead of squeezing them into the compact list.');
-  assert.equal(await page.locator('.commit-recent-preview').evaluate(preview => getComputedStyle(preview).overflowY), 'visible', 'Recent details should share one scroll area with the commits.');
-  assert.equal(await page.locator('[data-recent-file]').count(), await page.evaluate(() => fixture.commits[0].paths.length));
-  assert.equal(await page.locator('[data-recent-file] .preview-file-name').first().textContent(), 'EksClusterProvider.java', 'Recent files should emphasize the filename rather than starting with a long directory.');
-  assert.equal(await page.locator('[data-recent-file] .preview-file-directory').first().textContent(), '…/mvp/provider');
-  assert.match(await page.locator('[data-recent-file]').first().getAttribute('title'), /src\/main\/java\/com\/anker\/mvp\/provider\/EksClusterProvider.java/);
-  await page.setViewportSize({ width: 240, height: 820 });
-  assert.equal(await page.locator('[data-recent-file] .preview-file-name').first().evaluate((name) => name.scrollWidth <= name.clientWidth), true, 'Directory text should yield space so the filename remains readable in a narrow sidebar.');
-  await page.setViewportSize({ width: 360, height: 820 });
-  const firstRecentRequest = await page.evaluate(() => window.__vscodeMessages.find((message) => message.type === 'recentCommitDetails'));
-  await page.locator('[data-recent-file]').first().click();
-  assert.ok(await page.evaluate(() => window.__vscodeMessages.some((message) => message.type === 'openRecentCommitDiff' && message.hash === fixture.commits[0].hash && message.root === fixture.root)), 'Clicking a recent file should open its committed diff in the correct repository.');
-  await page.locator('[data-recent-history]').click();
-  assert.ok(await page.evaluate(() => window.__vscodeMessages.some((message) => message.type === 'showRecentCommit')), 'The expanded preview should still link to full History.');
-  await page.locator('[data-recent-commit]').first().click();
-  assert.equal(await page.locator('.commit-recent-preview').count(), 0, 'Clicking the expanded commit should collapse its files.');
-  await page.locator('[data-recent-commit]').first().click();
-  assert.equal(await page.locator('[data-recent-file]').count(), await page.evaluate(() => fixture.commits[0].paths.length));
-  assert.equal(await page.evaluate(() => window.__vscodeMessages.filter((message) => message.type === 'recentCommitDetails').length), 1, 'Reopening an immutable commit should reuse its cached files.');
-  await page.locator('[data-recent-commit]').first().click();
-  await page.evaluate(() => { window.__holdRecentDetails = true; });
-  await page.locator('[data-recent-commit]').nth(1).click();
-  const secondRecentRequest = await page.evaluate(() => window.__vscodeMessages.filter((message) => message.type === 'recentCommitDetails').at(-1));
-  await page.evaluate(({ old, current }) => {
-    emit({ type: 'recentCommitDetails', root: old.root, requestId: old.requestId, payload: { hash: old.hash, files: [{ path: 'stale.txt', status: 'M' }] } });
-    emit({ type: 'recentCommitDetailsError', root: current.root, requestId: current.requestId, hash: current.hash, message: 'Temporary Git failure' });
-  }, { old: firstRecentRequest, current: secondRecentRequest });
-  assert.equal(await page.locator('[data-recent-file="stale.txt"]').count(), 0, 'A late response for another commit must not replace the preview.');
-  assert.match(await page.locator('.commit-recent-preview').textContent(), /Temporary Git failure/);
-  await page.evaluate(() => { window.__holdRecentDetails = false; });
-  await page.locator('[data-recent-retry]').click();
-  await page.waitForSelector('[data-recent-file]');
-  assert.equal(await page.locator('[data-recent-commit]').nth(1).getAttribute('aria-expanded'), 'true');
-  await page.locator('[data-recent-commit]').nth(1).click();
-  assert.ok(Math.abs((await page.locator('.commit-lower').boundingBox()).height - compactRecentHeight) <= 1, 'Closing details must restore the compact content height.');
-  await page.evaluate(() => {
-    fixture.commits[4].paths = Array.from({ length: 12 }, (_, i) => `src/review/file-${i}.ts`);
-  });
-  await page.locator('[data-recent-commit]').nth(4).focus();
-  await page.keyboard.press('Enter');
-  await page.waitForSelector('[data-recent-file]');
-  await page.waitForFunction(() => {
-    const list = document.querySelector('#kivo-recent-list').getBoundingClientRect();
-    const row = document.querySelector('[data-recent-commit][aria-expanded="true"]').getBoundingClientRect();
-    const history = document.querySelector('[data-recent-history]').getBoundingClientRect();
-    return row.top >= list.top - 1 && history.bottom <= list.bottom + 1;
-  });
-  assert.equal(await page.locator('[data-recent-file]').count(), 8, 'Large commits keep the existing compact eight-file preview.');
-  assert.match(await page.locator('.commit-recent-preview').textContent(), /4 more in History/);
-  await page.locator('[data-recent-commit]').nth(4).click();
-  const historyIconColor = await page.locator('.commit-toolbar [data-action="show-log"] .codicon-source-control').evaluate((element) => getComputedStyle(element).color);
-  const branchIconColor = await page.locator('.commit-header-branch .codicon-git-branch').evaluate((element) => getComputedStyle(element).color);
-  assert.equal(historyIconColor, branchIconColor, 'The History shortcut should use the same normal accent as Branches.');
-
-  await page.locator('[data-commit-zone-splitter]').focus();
-  await page.keyboard.press('ArrowUp');
-  assert.equal(await page.locator('.changes-content.recent-resized').count(), 1, 'The split should still support manual resizing.');
-  const manualRecentHeight = (await page.locator('.commit-lower').boundingBox()).height;
-  await page.locator('[data-recent-commit]').first().click();
-  assert.ok(Math.abs((await page.locator('.commit-lower').boundingBox()).height - manualRecentHeight) <= 1, 'Opening details must respect a manually resized split.');
-  await page.locator('[data-recent-commit]').first().click();
-  await page.locator('[data-commit-zone-splitter]').focus();
-  await page.keyboard.press('Home');
-  assert.equal(await page.locator('.changes-content.recent-resized').count(), 0, 'Resetting the split should restore automatic sizing.');
   for (const viewport of [{ width: 240, height: 420 }, { width: 360, height: 1000 }]) {
     await page.setViewportSize(viewport);
-    // Resize delivery schedules the editor budget on the next animation frame.
-    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-    const layout = await page.evaluate(() => {
-      const actions = document.querySelector('.commit-actions').getBoundingClientRect();
-      const panel = document.querySelector('.commit-panel').getBoundingClientRect();
-      const upper = document.querySelector('.commit-upper').getBoundingClientRect();
-      return {
-        actionsVisible: actions.top >= panel.top && actions.bottom <= upper.bottom + 1,
-        paneBottom: upper.bottom, actionsBottom: actions.bottom,
-        horizontalOverflow: document.documentElement.scrollWidth > window.innerWidth,
-        lowerHeight: document.querySelector('.commit-lower').getBoundingClientRect().height
-      };
-    });
-    assert.equal(layout.actionsVisible, true, `Commit actions must fit at ${viewport.width}×${viewport.height}: ${layout.actionsBottom} vs ${layout.paneBottom}`);
-    assert.equal(await page.locator('.commit-actions').evaluate(element => [...element.querySelectorAll('button')].every(button => button.scrollHeight <= button.clientHeight && button.scrollWidth <= button.clientWidth)), true, 'Commit button labels must fit without wrapping or clipping.');
-    assert.equal(layout.horizontalOverflow, false, 'The sidebar must not scroll horizontally.');
-    assert.ok(layout.lowerHeight <= 288, 'Tall sidebars must not stretch the recent list into unused space.');
-    await page.locator('[data-recent-commit]').nth(4).click();
-    await page.locator('[data-recent-history]').focus();
-    await page.waitForFunction(() => {
-      const list = document.querySelector('#kivo-recent-list').getBoundingClientRect();
-      const link = document.querySelector('[data-recent-history]').getBoundingClientRect();
-      return link.top >= list.top - 1 && link.bottom <= list.bottom + 1;
-    });
-    assert.equal(await page.locator('.commit-actions').evaluate(actions => actions.getBoundingClientRect().bottom <= innerHeight), true, 'Expanded details must leave Commit actions visible in short sidebars.');
-    assert.equal(await page.locator('[data-recent-history]').evaluate(link => {
-      const list = document.querySelector('#kivo-recent-list').getBoundingClientRect();
-      const bounds = link.getBoundingClientRect();
-      return bounds.top >= list.top - 1 && bounds.bottom <= list.bottom + 1;
-    }), true, 'The last preview action must be reachable by keyboard without a nested scroll area.');
-    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
-    await page.locator('[data-recent-commit]').nth(4).click();
+    const changed = await measureCommit();
+    await page.evaluate(() => emit({ type: 'snapshot', payload: { ...fixture, changes: [],
+      changelists: fixture.changelists.map(list => ({ ...list, changes: [] })) } }));
+    await page.waitForSelector('.commit-empty-list.is-clean');
+    const clean = await measureCommit();
+    assert.ok(clean.files >= viewport.height * .25 && clean.editor >= 60 && !clean.overflow, JSON.stringify(clean));
+    assert.ok(Math.abs(clean.bottom - viewport.height) <= 2, JSON.stringify(clean));
+    assert.ok(Math.abs(clean.split - changed.split) <= 1, JSON.stringify({ clean, changed }));
+    assert.equal(await page.locator('#commit-message').inputValue(), 'Keep this draft');
+    await page.evaluate(() => emit({ type: 'snapshot', payload: fixture }));
+    await page.waitForSelector('.file-row');
   }
   await page.setViewportSize({ width: 360, height: 820 });
-  await page.waitForFunction(() => Math.round(document.querySelector('#commit-message').getBoundingClientRect().height) === 64);
-  assert.equal(Math.round((await page.locator('#commit-message').boundingBox()).height), 64, 'The editor should be compact by default.');
+  await page.waitForFunction(() => Math.round(document.querySelector('#commit-message').getBoundingClientRect().height) === 164);
+  const automaticHeight = await editorSize();
   await page.locator('#commit-message').fill('Preserve draft during resize');
   await page.locator('[data-select]').first().check({ force: true });
   const compactHeight = (await page.locator('#commit-message').boundingBox()).height;
@@ -450,20 +353,19 @@ try {
   await page.evaluate(() => sessionStorage.setItem('kivo-fixture-state', JSON.stringify({ commitPanelHeight: 260, commitMessage: 'Legacy draft', recentCommitsExpanded: false })));
   await page.reload();
   await page.waitForSelector('.commit-panel');
-  assert.equal(Math.round((await page.locator('#commit-message').boundingBox()).height), 64, 'Upgrade must reset the old panel height while keeping the draft.');
+  assert.equal(await editorSize(), automaticHeight, 'Restore auto sizing for legacy layouts.');
   assert.equal(await page.locator('#commit-message').inputValue(), 'Legacy draft');
-  assert.equal(await page.locator('[data-recent-commit]').count(), 5, 'Upgrade must show five commits even when the previous release saved its three-item default.');
+  assert.equal(await page.locator('.commit-lower').count(), 0);
   await page.evaluate(() => sessionStorage.removeItem('kivo-fixture-state'));
   await openSurface(page, 'surface=changes');
   const defaultReviewLayout = await page.locator('.commit-changes-tree').evaluate(element => ({
     files: element.clientHeight, viewport: innerHeight,
     form: document.querySelector('.commit-panel').getBoundingClientRect().height,
-    recent: document.querySelector('.commit-lower').getBoundingClientRect().height
   }));
-  assert.ok(defaultReviewLayout.files >= defaultReviewLayout.viewport / 3 && defaultReviewLayout.files > defaultReviewLayout.form && defaultReviewLayout.files > defaultReviewLayout.recent, `Changed files must remain the largest default sidebar area with five recent commits and two context rows: ${JSON.stringify(defaultReviewLayout)}`);
+  assert.ok(defaultReviewLayout.files >= defaultReviewLayout.viewport / 3 && defaultReviewLayout.files > defaultReviewLayout.form, JSON.stringify(defaultReviewLayout));
   const draft = 'fix: keep this draft\n\nA longer explanation.';
   await page.locator('#commit-message').fill(draft);
-  await dragVertical(page, '[data-commit-panel-splitter]', 36);
+  await dragVertical(page, '[data-commit-panel-splitter]', automaticHeight - 28);
   assert.ok(Math.abs((await page.locator('#commit-message').boundingBox()).height - 28) <= 1, 'Message must shrink to one line without the old form minimum.');
   await dragVertical(page, '[data-commit-panel-splitter]', 100);
   assert.equal((await page.locator('#commit-message').boundingBox()).height, 0, 'Users must be able to fully collapse the editor.');
@@ -472,20 +374,20 @@ try {
   assert.equal(await page.locator('[data-action="edit-commit-message"]').getAttribute('aria-expanded'), 'false');
   assert.equal(await page.getByRole('button', { name: 'Expand commit message', exact: true }).count(), 1);
   await page.locator('[data-action="edit-commit-message"]').click();
-  assert.equal((await page.locator('#commit-message').boundingBox()).height, 64);
+  assert.equal(await editorSize(), automaticHeight);
   assert.equal(await page.locator('[data-action="edit-commit-message"]').getAttribute('aria-expanded'), 'true');
   assert.equal(await page.locator('#commit-message').evaluate(element => document.activeElement === element), true);
   const grip = await page.locator('[data-commit-panel-splitter]').boundingBox();
   const gx = grip.x + grip.width / 2, gy = grip.y + grip.height / 2;
   await page.mouse.move(gx, gy);
   await page.mouse.down();
-  await page.mouse.move(gx, gy + 160);
+  await page.mouse.move(gx, gy + automaticHeight + 10);
   assert.equal((await page.locator('#commit-message').boundingBox()).height, 0);
-  await page.mouse.move(gx, gy + 140);
+  await page.mouse.move(gx, gy + automaticHeight - 10);
   assert.ok(Math.abs((await page.locator('#commit-message').boundingBox()).height - 20) <= 1, 'Reversing after the boundary must respond immediately, without a dead zone.');
   await page.keyboard.press('Escape');
   await page.mouse.up();
-  assert.equal((await page.locator('#commit-message').boundingBox()).height, 64, 'Cancelling a gesture must restore its starting height.');
+  assert.equal(await editorSize(), automaticHeight, 'Cancelling a gesture restores auto sizing.');
   assert.equal(await page.locator('#commit-message').inputValue(), draft);
   await page.locator('[data-commit-panel-splitter]').focus();
   await page.keyboard.press('Home');
@@ -493,7 +395,7 @@ try {
   await page.keyboard.press('ArrowUp');
   assert.equal((await page.locator('#commit-message').boundingBox()).height, 12, 'Keyboard resizing must allow sizes below one line.');
   await page.locator('[data-commit-panel-splitter]').dblclick();
-  assert.equal((await page.locator('#commit-message').boundingBox()).height, 64);
+  assert.equal(await editorSize(), automaticHeight);
 
   await page.evaluate(() => {
     fixture.changes = Array.from({ length: 60 }, (_, i) => ({ ...fixture.changes[0], path: `src/files/File${i}.ts` }));
@@ -743,7 +645,6 @@ try {
   await page.evaluate((request) => emit({ type: 'pushCommitDetails', id: request.id, root: request.root, requestId: request.requestId, payload: { hash: request.hash, files: [{ path: 'after-close.txt', status: 'M' }] } }), reopenedPushRequest);
   assert.equal(await page.locator('.push-commit-files').count(), 0, 'Late file responses must not reopen a confirmed review.');
   assert.ok(await page.evaluate(() => window.__vscodeMessages.some((message) => message.type === 'respondPushReview' && message.choice === 'push' && message.root === fixture.root && Number.isSafeInteger(message.id))));
-  assert.equal(await page.locator('.commit-recent-row.unpushed').count(), 0, 'A refreshed pushed snapshot should clear recent markers.');
 
   await openSurface(page, 'surface=changes&state=push-ready');
   await page.locator('.commit-toolbar [data-action="push"]').click();
@@ -812,8 +713,6 @@ try {
       repositoryName: 'analytics-platform-with-a-long-repository-name',
       root: '/workspace/analytics-platform-with-a-long-repository-name' } }
   })));
-  await page.evaluate((request) => emit({ type: 'recentCommitDetails', root: request.root, requestId: request.requestId, payload: { hash: request.hash, files: [{ path: 'wrong-repo.txt', status: 'M' }] } }), firstRecentRequest);
-  assert.equal(await page.locator('.commit-recent-preview').count(), 0, 'Responses from a previous repository must not reopen a preview.');
   assert.equal(await page.locator('.commit-repository-name').textContent(), 'analytics-platform-with-a-long-repository-name', 'Switching repositories must update the visible name.');
   await page.setViewportSize({ width: 240, height: 420 });
   const repositoryLayout = await page.locator('.commit-repository-name').evaluate((element) => ({
@@ -958,7 +857,7 @@ try {
 
   await page.setViewportSize({ width: 1450, height: 650 });
   await openSurface(page, 'surface=history');
-  assert.equal(await page.locator('.graph-row.unpushed .unpushed-badge').count(), 3, 'History should use the same outgoing marker as Recent commits.');
+  assert.equal(await page.locator('.graph-row.unpushed .unpushed-badge').count(), 3, 'History marks outgoing commits.');
   await page.locator('[data-action="toggle-history-focus"]').click();
   assert.equal(await page.locator('.log-workspace.history-focus').count(), 1, 'History focus mode should enlarge the commit graph.');
   assert.equal(await page.locator('.log-branch-pane:visible').count(), 0);
@@ -1063,9 +962,9 @@ try {
     list.scrollTop = Math.max(0, list.scrollHeight - list.clientHeight - 40);
     list.dispatchEvent(new Event('scroll'));
   });
-  assert.equal(await page.evaluate(() => window.__vscodeMessages.filter((message) => message.type === 'loadMoreCommits').length), 0, 'Approaching the bottom should not load more history early.');
+  assert.equal(await page.evaluate(() => window.__vscodeMessages.filter(message => message.type === 'loadMoreCommits').length), 1, 'Fetch the next page before the reader reaches the footer.');
   await page.locator('[data-graph-list]').evaluate((list) => { list.scrollTop = list.scrollHeight; list.dispatchEvent(new Event('scroll')); });
-  assert.ok(await page.evaluate(() => window.__vscodeMessages.some((message) => message.type === 'loadMoreCommits')), 'Scrolling to older history should load the next page.');
+  assert.equal(await page.evaluate(() => window.__vscodeMessages.filter(message => message.type === 'loadMoreCommits').length), 1, 'Reaching the footer must not duplicate the prefetch.');
 
   await page.setViewportSize({ width: 1450, height: 650 });
   await openSurface(page, 'surface=history');
@@ -1327,10 +1226,10 @@ try {
     await page.setViewportSize({ width: 360, height: 820 });
     await openSurface(page, 'surface=changes&state=grouped');
     await capture('01-commit');
+    await openSurface(page, 'surface=changes&state=empty');
+    await capture('02-clean-worktree');
+    await openSurface(page, 'surface=changes&state=grouped');
     await page.locator('[data-select]').first().check({ force: true });
-    await page.locator('[data-recent-commit]').first().click();
-    await page.waitForSelector('[data-recent-file]');
-    await capture('02-recent-commit');
     await page.locator('#commit-message').fill('Clarify provider selection and verify the checkout');
     await page.locator('[data-action="commit"]').click();
     await capture('17-commit-review-dark');

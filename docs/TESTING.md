@@ -4,7 +4,7 @@ Kivo Git has two runtime boundaries, so its tests use two different hosts.
 
 ## Webview browser tests
 
-The browser suite runs the production `media/main.js` and `media/main.css` in a small VS Code message-bridge fixture. It does not require VS Code and never runs Git commands. It covers empty changelist drop affordance, incoming/outgoing counts, Fetch message delivery, selected-file commit payloads, recent-commit previews, and Unpushed markers.
+The browser suite runs the production `media/main.js` and `media/main.css` in a small VS Code message-bridge fixture. It does not require VS Code and never runs Git commands. It covers empty changelist drop affordance, incoming/outgoing counts, Fetch message delivery, selected-file commit payloads, adaptive sidebar sizing, history prefetch and retry, and Unpushed markers.
 
 `scripts/webview-experience-regressions.mjs` always runs five task regressions, including when screenshot capture is disabled: middle-of-text edits and preserved selections in six search fields; clearing live filter controls without losing a draft or selected files; details and exact diff messages for the 221st commit outside an initial 80-commit snapshot; keyboard access to the body end, parents and last file in short History panes; and focus return after nested Stash views and branch comparisons. Screenshots are optional; these assertions are not.
 

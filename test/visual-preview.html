@@ -124,7 +124,6 @@
         fixture.changelists[0].changes = [];
       }
       fixture.commits.forEach((commit, index) => { if (fixture.upstream && index < fixture.ahead) commit.unpushedTo = fixture.upstream; });
-      fixture.recentCommits = fixture.commits.slice(0, 5);
       fixture.headOid = fixture.commits[0]?.hash;
       fixture.trackingKnown = fixture.upstream && !fixture.upstreamGone ? true : undefined;
       fixture.branches.find(branch => branch.current).upstream = fixture.upstream || undefined;
@@ -208,8 +207,7 @@
             setTimeout(() => emit({ type: 'historySearchResults', requestId: message.requestId, root: fixture.root,
               commits: matches.slice(0, message.limit), hasMore: matches.length > message.limit }), 20);
           }
-          if (message.type === 'commitDetails' || message.type === 'recentCommitDetails' || message.type === 'pushCommitDetails') {
-            if (message.type === 'recentCommitDetails' && window.__holdRecentDetails) return;
+          if (message.type === 'commitDetails' || message.type === 'pushCommitDetails') {
             if (message.type === 'pushCommitDetails' && window.__holdPushDetails) return;
             const commit = (window.__completeHistory || fixture.commits).find((item) => item.hash === message.hash);
             if (!commit) return;

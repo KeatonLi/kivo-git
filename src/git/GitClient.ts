@@ -27,8 +27,7 @@ interface CheckoutReview {
 
 export class GitClient {
   private store?: ChangelistStore;
-  private historyCache?: { key: string; commits: CommitSummary[]; hasMore: boolean };
-  private recentCache?: { head: string; commits: CommitSummary[] };
+  private historyCache?: { key: string; limit: number; commits: CommitSummary[]; hasMore: boolean; nextHash?: string };
   private outgoingCache = new Map<string, Promise<Set<string>>>();
   private pushReviewRevisions = new WeakMap<PushPreview, string>();
 
@@ -116,16 +115,10 @@ export class GitClient {
     const exactRef = selectedBranch
       ? `refs/${selectedBranch.remote ? 'remotes' : 'heads'}/${selectedBranch.name}`
       : selectedTag ? `refs/tags/${selectedTag.name}` : undefined;
-    const [commitWindow, recentCommits] = await Promise.all([
-      this.getCommits(currentBranch, commitLimit, exactRef),
-      this.getRecentCommits(parsed.headOid)
-    ]);
+    const commitWindow = await this.getCommits(currentBranch, commitLimit, exactRef);
     const headBranch = branches.find((branch) => branch.current && !branch.remote);
     const historyBranch = historyRef ? selectedBranch?.remote ? undefined : selectedBranch : headBranch;
-    const [commitsWithPushState, recentWithPushState] = await Promise.all([
-      this.markOutgoingCommits(commitWindow.commits, historyBranch, branches),
-      this.markOutgoingCommits(recentCommits, headBranch, branches, parsed.headOid)
-    ]);
+    const commitsWithPushState = await this.markOutgoingCommits(commitWindow.commits, historyBranch, branches);
     return {
       worktrees,
       repositoryName: path.basename(topLevel.replace(/\r?\n$/, '')),
@@ -139,12 +132,12 @@ export class GitClient {
       branches,
       tags,
       commits: commitsWithPushState,
-      recentCommits: recentWithPushState,
       commitsHasMore: commitWindow.hasMore
     };
   }
 
-  private async markOutgoingCommits(commits: CommitSummary[], branch: BranchSummary | undefined, branches: BranchSummary[], head = branch?.oid): Promise<CommitSummary[]> {
+  private async markOutgoingCommits(commits: CommitSummary[], branch: BranchSummary | undefined, branches: BranchSummary[]): Promise<CommitSummary[]> {
+    const head = branch?.oid;
     const upstream = branches.find((candidate) => candidate.name === branch?.upstream);
     if (!head || !branch?.upstream || !upstream?.oid || head === upstream.oid || !commits.length) return commits;
     const key = `${head}\0${upstream.oid}`;
@@ -157,15 +150,6 @@ export class GitClient {
     const outgoing = await query.catch((error: unknown) => { this.outgoingCache.delete(key); throw error; });
     // Keep raw history caches unchanged so moving the tracking ref clears old marks.
     return commits.map((commit) => outgoing.has(commit.hash) ? { ...commit, unpushedTo: branch.upstream } : commit);
-  }
-
-  private async getRecentCommits(head?: string): Promise<CommitSummary[]> {
-    if (!head) return [];
-    if (this.recentCache?.head === head) return this.recentCache.commits;
-    const output = await this.run(['log', head, '--topo-order', '-n', '5', '--date=iso-strict', '-z', '--pretty=format:%H%x1f%h%x1f%P%x1f%an%x1f%aI%x1f%s%x1e']);
-    const commits = this.layoutCommits(this.parseCommitLog(output, new Map()));
-    this.recentCache = { head, commits };
-    return commits;
   }
 
   async getBranches(): Promise<BranchSummary[]> {
@@ -211,19 +195,31 @@ export class GitClient {
       this.run(['for-each-ref', '--format=%(refname)%09%(objectname)%09%(*objectname)']),
       this.run(['rev-parse', '--verify', 'HEAD']).catch(() => '')
     ]);
-    const key = `${safeLimit}\0${currentBranch || ''}\0${exactRef || ''}\0${head}\0${refState}`;
-    if (this.historyCache?.key === key) return this.historyCache;
+    const key = `${currentBranch || ''}\0${exactRef || ''}\0${head}\0${refState}`;
+    const cached = this.historyCache?.key === key ? this.historyCache : undefined;
+    if (cached?.limit === safeLimit) return cached;
     if (!head.trim() && !refState.trim()) {
-      const empty = { key, commits: [], hasMore: false };
+      const empty = { key, limit: safeLimit, commits: [], hasMore: false };
       this.historyCache = empty;
       return empty;
     }
     const refs = await this.getRefs(currentBranch);
-    const output = await this.run(['log', ...(exactRef ? [exactRef] : head.trim() ? ['--exclude=refs/stash', '--all', 'HEAD'] : ['--exclude=refs/stash', '--all']), '--topo-order', '-n', String(safeLimit + 1), '--date=iso-strict', '-z', '--pretty=format:%H%x1f%h%x1f%P%x1f%an%x1f%aI%x1f%s%x1e']);
-    // Keep History pages metadata-only. A single bulk change can otherwise
-    // exhaust Git's output buffer; Commit details reads file names on demand.
-    const commits = this.parseCommitLog(output, refs);
-    const result = { key, commits: this.layoutCommits(commits.slice(0, safeLimit)), hasMore: commits.length > safeLimit };
+    const scope = exactRef ? [exactRef] : ['--exclude=refs/stash', '--all', ...(head.trim() ? ['HEAD'] : [])];
+    const readPage = async (offset: number) => {
+      // Request just the missing metadata plus one lookahead commit. File lists
+      // stay on demand so large changes cannot exhaust the log output buffer.
+      const output = await this.run(['log', ...scope, '--topo-order', ...(offset ? [`--skip=${offset}`] : []),
+        '-n', String(safeLimit - offset + 1), '--date=iso-strict', '-z', '--pretty=format:%H%x1f%h%x1f%P%x1f%an%x1f%aI%x1f%s%x1e']);
+      return this.parseCommitLog(output, refs);
+    };
+    const prefix = cached?.nextHash && cached.limit < safeLimit ? cached : undefined;
+    const page = await readPage(prefix?.limit ?? 0);
+    // Refs can move between the fingerprint and git log. Never splice two
+    // different walks together if the first new commit is not the expected one.
+    let commits = page;
+    if (prefix) commits = page[0]?.hash === prefix.nextHash ? prefix.commits.concat(page) : await readPage(0);
+    const result = { key, limit: safeLimit, commits: this.layoutCommits(commits.slice(0, safeLimit)),
+      hasMore: commits.length > safeLimit, nextHash: commits[safeLimit]?.hash };
     this.historyCache = result;
     return result;
   }

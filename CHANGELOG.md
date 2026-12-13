@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Keep Changes and Message in two resizable panes. The list keeps its space when the working tree becomes clean. Double-click the divider to restore automatic sizing.
+- Prefetch older commits as you approach the bottom of History, resume after Git operations, and keep the current row in view. Use the footer to retry if loading fails.
+
 ## 0.10.0 - 2026-12-13
 
 - Align toolbar and menu icons with VS Code. Place incoming and outgoing counts beside their arrows, wrap status hints when needed and keep the full counts in tooltips.

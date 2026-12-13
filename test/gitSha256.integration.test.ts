@@ -65,7 +65,6 @@ for (const format of ['sha1', 'sha256'] as const) {
       const snapshot = await client.snapshot();
       expect(snapshot.headOid).toBe(head);
       expect(snapshot.commits.map(commit => commit.hash)).toEqual([head, initial]);
-      expect(snapshot.recentCommits?.map(commit => commit.hash)).toEqual([head, initial]);
       expect(snapshot.commits[0]!.shortHash).toBe(short);
       expect(snapshot.commits[0]!.parents).toEqual([initial]);
       expect(snapshot.commits[0]!.refs).toContainEqual(expect.objectContaining({ name: 'main', current: true }));
