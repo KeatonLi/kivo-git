@@ -2145,3 +2145,4 @@ body[data-motion-paused="true"] .codicon-modifier-spin { animation-play-state: p
 .history-viewed-branch > button:focus-visible { outline: 1px solid var(--vscode-focusBorder, var(--accent)); }
 .operation-failure .operation-failure-blockers { color: var(--vscode-foreground); }
 .operation-failure-blockers code { overflow-wrap: anywhere; }
+.parity-mode .commit-toolbar-menu { max-height: calc(100vh - 48px); overflow-y: auto; }

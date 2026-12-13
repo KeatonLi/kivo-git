@@ -1838,6 +1838,8 @@ function renderCommitToolbar(s) {
         <button role="menuitem" data-toolbar-action="configure-git-identity" ${ui.busy ? 'disabled' : ''}>${icon('account')}<span>${s.identity?.ready ? 'Edit Git identity…' : 'Set Git identity…'}</span></button>
         ${s.branch === '(detached)' ? `<button role="menuitem" data-toolbar-action="save-detached-head" ${ui.busy ? 'disabled' : ''}>${icon('git-branch')}<span>Create branch from HEAD…</span></button>` : ''}
         <span class="commit-toolbar-menu-divider" role="separator"></span>
+        <button role="menuitem" data-toolbar-action="amend" ${ui.busy || s.operation || !s.headOid ? 'disabled' : ''}>${icon('edit')}<span>Amend last commit…</span></button>
+        <button role="menuitem" data-toolbar-action="undo" ${ui.busy || s.operation || !s.headOid ? 'disabled' : ''}>${icon('discard')}<span>Undo last commit…</span></button>
         <button role="menuitem" data-toolbar-action="new-list" ${ui.busy ? 'disabled' : ''}>${icon('add')}<span>Create changelist</span></button>
         <button role="menuitem" data-action="stashes">${icon('archive')}<span>Stashes</span></button><button role="menuitem" data-toolbar-action="collapse-all">${icon('chevron-up')}<span>Collapse all changelists</span></button>
         <button role="menuitem" data-toolbar-action="expand-all">${icon('chevron-down')}<span>Expand all changelists</span></button>
@@ -2577,7 +2579,7 @@ function renderCommitContextMenu() {
   const count = selectedHistoryCommits().length;
   const unavailable = cherryPickUnavailable();
   const width = 270;
-  const height = count === 2 ? 181 : count > 1 ? 150 : 308;
+  const height = count === 2 ? 181 : count > 1 ? 150 : 420;
   const left = clamp(menu.x, 8, Math.max(8, window.innerWidth - width - 8));
   const top = clamp(menu.y, 8, Math.max(8, window.innerHeight - height - 8));
   return `<div class="context-menu commit-context-menu" data-commit-context role="menu" aria-label="${count > 1 ? `Actions for ${count} selected commits` : `Actions for commit ${escapeHtml(commit.shortHash)}`}" style="left:${left}px;top:${top}px">
@@ -2589,6 +2591,9 @@ function renderCommitContextMenu() {
     <button role="menuitem" data-commit-context-action="details">${icon('preview')}<span>Show Commit Details</span></button>
     <button role="menuitem" data-commit-context-action="copy">${icon('copy')}<span>Copy Commit Hash</span></button>
     <button role="menuitem" data-commit-context-action="copy-subject">${icon('symbol-string')}<span>Copy Commit Subject</span></button>
+    <div class="context-menu-separator" role="separator"></div>
+    ${['revert', 'reset', ...(commit.hash === ui.snapshot.headOid ? ['amend', 'undo'] : [])].map(action =>
+      `<button role="menuitem" data-commit-context-action="${action}" ${ui.busy || ui.snapshot.operation ? 'disabled' : ''}>${icon(({ revert: 'discard', reset: 'history', amend: 'edit', undo: 'arrow-left' })[action])}<span>${({ revert: 'Revert Commit', reset: 'Reset Current Branch to Here', amend: 'Amend Commit Message', undo: 'Undo Commit' })[action]}…</span></button>`).join('')}
     <div class="context-menu-separator" role="separator"></div>
     <button role="menuitem" data-commit-context-action="branch" ${ui.busy ? 'disabled' : ''}>${icon('git-branch-create')}<span>New Branch from Commit…</span></button>
     <button role="menuitem" data-commit-context-action="worktree" ${ui.busy ? 'disabled' : ''}>${icon('folder-opened')}<span>New Branch in Worktree…</span></button>
@@ -3088,6 +3093,16 @@ function bindContextMenuDelegation() {
   }, true);
 }
 
+function reviewHistoryAction(action, hash) {
+  const { root, branch, headOid: head } = ui.snapshot;
+  if (ui.busy || ui.snapshot.operation) return;
+  if (!head || branch === '(detached)') return toast('Check out a local branch with a commit first.', 'error');
+  const amend = action === 'amend' && surface === 'changes';
+  if (amend && changeSelection().hiddenCount) return toast('Clear filters to review all selected files first.', 'error');
+  post('historyAction', { root, branch, head, hash: hash || head, action,
+    ...(amend ? { paths: changeSelection().selectedChanges.map(c => c.path), draft: ui.commitMessage } : {}) });
+}
+
 function runCommitContextAction(event) {
   event.preventDefault();
   event.stopPropagation();
@@ -3097,6 +3112,7 @@ function runCommitContextAction(event) {
   if (action === 'compare-commits') { compareSelectedCommits(); return; }
   if (action === 'cherry-pick' && !cherryPickUnavailable()) { requestWorkflow('cherryPick', { hashes: selectedHistoryCommits().map(commit => commit.hash) }); return; }
   ui.commitContextMenu = undefined;
+  if (['amend', 'undo', 'reset', 'revert'].includes(action)) reviewHistoryAction(action, menu.hash);
   if (action === 'details') selectCommit(menu.hash, { focus: true, immediate: true });
   if (action === 'copy') post('copyCommitHash', { hash: menu.hash });
   if (action === 'copy-subject') post('copyCommitSubject', { hash: menu.hash });
@@ -4441,6 +4457,7 @@ function handleAction(action, origin) {
   if (action === 'show-log') post('showLog');
   if (action === 'show-changes') post('showChanges');
   if (action === 'open-settings') post('openSettings');
+  if (action === 'amend' || action === 'undo') reviewHistoryAction(action);
   if (action === 'reuse-commit-message' && !ui.busy) post('reuseCommitMessage', { draft: ui.commitMessage });
   if (action === 'configure-git-identity' && !ui.busy) post('configureGitIdentity');
   if (action === 'configure-upstream' && !ui.busy) post('configureUpstream');

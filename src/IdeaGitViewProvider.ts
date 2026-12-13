@@ -1,3 +1,4 @@
+import type { HistoryRequest, ResetMode } from './git/HistoryActions';
 import * as vscode from 'vscode';
 import path from 'node:path';
 import { promises as fs } from 'node:fs';
@@ -14,6 +15,7 @@ import { WorktreeReviewController, type WorktreeReviewMessage } from './Worktree
 import { isMessageAllowedOnSurface, KivoViewTypes, type KivoSurface, surfaceForViewType } from './viewLayout';
 
 type WebviewMessage = WorktreeReviewMessage
+  | ({ type: 'historyAction' } & HistoryRequest)
   | { type: 'operationRecovery'; root: string; id: number; action: RecoveryAction | 'dismiss' }
   | { type: 'openWorktree'; root: string; branch: string }
   | { type: 'chooseWorktree'; root: string }
@@ -754,6 +756,9 @@ export class IdeaGitViewProvider implements vscode.WebviewViewProvider, vscode.T
         return;
       }
       switch (message.type) {
+        case 'historyAction':
+          await this.reviewHistory(client, surface, message);
+          return;
         case 'operationRecovery':
           await this.recoverOperation(client, surface, message);
           return;
@@ -1231,6 +1236,75 @@ export class IdeaGitViewProvider implements vscode.WebviewViewProvider, vscode.T
       await this.postToView(surface, { type: 'notice', phase: 'error', message: detail });
       void vscode.window.showErrorMessage(`${IdeaGitViewProvider.productName}: ${detail}`);
     }
+  }
+
+  private reviewingHistory = false;
+
+  private async reviewHistory(client: GitClient, surface: KivoSurface, request: HistoryRequest): Promise<void> {
+    if (this.reviewingHistory || this.operationRunning) return;
+    const { action, root, branch, head, hash, paths = [], draft } = request;
+    const current = () => this.selectedWorkspace()?.uri.fsPath === root && client.workspaceRoot === root;
+    if (!current() || (surface === 'changes' && !['amend', 'undo'].includes(action)) ||
+        (surface === 'history' && paths.length)) throw new Error('Repository or selection changed. Review again.');
+    this.reviewingHistory = true;
+    try {
+      let mode: ResetMode | undefined;
+      if (action === 'reset') {
+        const choice = await vscode.window.showQuickPick([
+          { label: 'Soft', description: 'Keep staging and working files', mode: 'soft' as const },
+          { label: 'Mixed', description: 'Keep working files and reset staging', mode: 'mixed' as const },
+          { label: 'Hard', description: 'Replace tracked files and staging. Requires a clean checkout.', mode: 'hard' as const }
+        ], { title: 'Reset ' + branch + ' to ' + hash.slice(0, 8), ignoreFocusOut: true });
+        if (!choice || !current()) return;
+        mode = choice.mode;
+      }
+      const saved = () => {
+        if (action === 'amend') this.requireSavedCommitFiles(root, paths);
+        if ((mode === 'hard' || action === 'revert') && vscode.workspace.textDocuments.some(doc => doc.isDirty &&
+          doc.uri.scheme === 'file' && path.resolve(doc.uri.fsPath).startsWith(path.resolve(root) + path.sep))) {
+          throw new Error('Save edits in this repository before replacing working files.');
+        }
+      };
+      saved();
+      const plan = await client.history.prepare(request, mode);
+      if (!current()) return;
+      let mainline: number | undefined;
+      let message = '';
+      if (action === 'amend') {
+        const [subject, ...body] = (draft?.trim() || plan.body).split('\n');
+        const title = await vscode.window.showInputBox({ title: 'Amend last commit', value: subject,
+          prompt: 'Edit the subject. The message body is preserved. Use the Commit draft to replace the full message.',
+          ignoreFocusOut: true, validateInput: value => value.trim() ? undefined : 'Enter a subject.' });
+        if (!title || !current()) return;
+        message = [title, ...body].join('\n');
+      }
+      if (action === 'revert' && plan.parents.length > 1) {
+        const chosen = await vscode.window.showQuickPick(plan.parents.map((parent, i) => ({
+          label: 'Parent ' + (i + 1), description: parent, number: i + 1
+        })), { title: 'Keep this parent as the mainline and revert the merge relative to it' });
+        if (!chosen || !current()) return;
+        mainline = chosen.number;
+      }
+      const label = { amend: 'Amend Commit', undo: 'Undo Commit', revert: 'Revert Commit', reset: 'Reset (' + mode + ')' }[action];
+      const effect = action === 'amend' ? 'Replace HEAD. Include all edits in each listed file. Other staged files stay staged.\n\n' + message
+        : action === 'revert' ? 'Create a new inverse commit.' + (mainline ? ' Mainline parent ' + mainline + ' (' + plan.parents[mainline - 1]!.slice(0, 8) + ').' : '')
+        : mode === 'hard' ? 'Replace tracked files and staging with the target tree.'
+        : mode === 'mixed' ? 'Reset staging and keep working files.'
+        : 'Move the branch and keep staging and working files.';
+      const detail = [
+        root, branch + ' · HEAD ' + head.slice(0, 10),
+        hash.slice(0, 10) + '  ' + plan.body.split('\n')[0],
+        plan.counts.length ? 'Target ' + plan.target.slice(0, 10) + ' · ' + plan.counts[0] + ' commits leaving branch · ' + plan.counts[1] + ' joining branch' : '',
+        effect, plan.stat, plan.remotes ? 'History rewrite! HEAD exists on ' + plan.remotes + '. Coordinate before pushing.' : ''
+      ].filter(Boolean).join('\n\n');
+      const confirm = await vscode.window.showWarningMessage(label + ' on ' + branch + '?', { modal: true, detail }, label);
+      if (confirm !== label || !current()) return;
+      await this.operation('branch', label + '…', async () => {
+        if (!current()) throw new Error('Repository changed. Review again.');
+        saved();
+        await client.history.execute(plan, message, mainline);
+      }, label + ' completed locally', false, surface);
+    } finally { this.reviewingHistory = false; }
   }
 
   private async checkoutWithReview(client: GitClient, surface: KivoSurface, branch: string, remote: boolean): Promise<void> {

@@ -1,3 +1,4 @@
+import { verifyAdvanced } from './advanced-regressions.mjs';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
@@ -240,6 +241,7 @@ try {
   await verifyPushUx(page, query => openSurface(page, query));
   await verifyHistoryUx(page, query => openSurface(page, query));
   await verifyWorktreeReview(page, query => openSurface(page, query));
+  await verifyAdvanced(page, query => openSurface(page, query));
 
   await page.goto(`${baseUrl}/test/visual-preview.html?surface=changes&state=loading`);
   await page.waitForSelector('.repository-loading');

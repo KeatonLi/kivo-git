@@ -1,3 +1,4 @@
+import { HistoryActions } from './HistoryActions';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import path from 'node:path';
@@ -30,6 +31,7 @@ export class GitClient {
   private outgoingCache = new Map<string, Promise<Set<string>>>();
   private pushReviewRevisions = new WeakMap<PushPreview, string>();
 
+  readonly history = new HistoryActions(this, args => this.run(args));
   readonly workflows: GitWorkflows;
   constructor(readonly workspaceRoot: string) {
     this.workflows = new GitWorkflows(workspaceRoot, (args, options) => this.run(args, undefined, options));
@@ -501,7 +503,7 @@ export class GitClient {
     return this.reviewedContentFingerprint(commitPaths);
   }
 
-  async commit(message: string, paths: string[], expected?: { branch: string; head?: string; review?: string; beforeWrite?: () => void }): Promise<string | undefined> {
+  async commit(message: string, paths: string[], expected?: { branch: string; head?: string; review?: string; amend?: boolean; beforeWrite?: () => void }): Promise<string | undefined> {
     if (typeof message !== 'string') throw new Error('Invalid commit message.');
     const trimmed = message.trim();
     if (!trimmed) throw new Error('Write a commit message first.');
@@ -525,7 +527,7 @@ export class GitClient {
         await this.run(['--literal-pathspecs', 'add', '--', ...untracked]);
         added = true;
       }
-      await this.run(['--literal-pathspecs', 'commit', '--only', '-m', trimmed, '--', ...commitPaths]);
+      await this.run(['--literal-pathspecs', 'commit', '--only', ...(expected?.amend ? ['--amend'] : []), '-m', trimmed, '--', ...commitPaths]);
     } catch (error) {
       // These paths were absent from the index before this operation. Remove only
       // those entries; never reset unrelated staged work or touch working files.

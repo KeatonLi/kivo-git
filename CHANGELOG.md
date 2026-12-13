@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Amend the current commit message or include selected whole files from Commit. Undo moves HEAD to its first parent and keeps staged and working changes.
+- Review Soft, Mixed and Hard reset from History. Hard reset requires clean tracked files. Revert creates an inverse commit and supports mainline selection for merges.
+
 - Keep hash searches on the requested commit when you add an author or path filter. Show File History follows renames and excludes similarly named files.
 - Keep your reading position when loading older search results fails. Retry the same page on demand. Opening a branch history dismisses pending file searches.
 - Drag the branch divider from either edge and reverse immediately at the width limit. Escape restores your previous width.
