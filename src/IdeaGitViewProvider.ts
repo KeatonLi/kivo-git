@@ -1,3 +1,4 @@
+import { openFilePanel, type FileMode } from './FilePanel';
 import type { HistoryRequest, ResetMode } from './git/HistoryActions';
 import * as vscode from 'vscode';
 import path from 'node:path';
@@ -15,6 +16,7 @@ import { WorktreeReviewController, type WorktreeReviewMessage } from './Worktree
 import { isMessageAllowedOnSurface, KivoViewTypes, type KivoSurface, surfaceForViewType } from './viewLayout';
 
 type WebviewMessage = WorktreeReviewMessage
+  | { type: 'inspectFile'; root: string; path: string; mode: FileMode; draft?: string }
   | ({ type: 'historyAction' } & HistoryRequest)
   | { type: 'operationRecovery'; root: string; id: number; action: RecoveryAction | 'dismiss' }
   | { type: 'openWorktree'; root: string; branch: string }
@@ -335,6 +337,31 @@ export class IdeaGitViewProvider implements vscode.WebviewViewProvider, vscode.T
     } catch (error) {
       void vscode.window.showErrorMessage(`${IdeaGitViewProvider.productName}: ${this.errorText(error)}`);
     }
+  }
+
+  async inspectFile(mode: FileMode, uri?: vscode.Uri) {
+    try {
+      const file = await this.workspaceRelativePath(uri);
+      this.openInspection(await this.getClient(), file, mode);
+    } catch (e) {
+      void vscode.window.showErrorMessage(this.errorText(e));
+    }
+  }
+
+  private openInspection(client: GitClient, file: string, mode: FileMode, draft = '') {
+    const root = client.workspaceRoot;
+    const check = (saved: boolean) => {
+      if (this.selectedWorkspace()?.uri.fsPath !== root) throw new Error('Repository changed. Reopen the file review.');
+      if (saved) this.requireSavedCommitFiles(root, [file]);
+    };
+    check(false);
+    const uri = this.workspaceFileUri(file);
+    openFilePanel(this.context.extensionUri, client, file, uri, mode, draft, {
+      check,
+      revision: (name, query) => this.revisionUri(name, query),
+      show: hash => this.showCommitInHistory(hash, uri),
+      commit: run => this.operation('branch', 'Committing hunks…', run, 'Selected hunks committed locally')
+    });
   }
 
   private async workspaceRelativePath(uri?: vscode.Uri): Promise<string> {
@@ -756,6 +783,11 @@ export class IdeaGitViewProvider implements vscode.WebviewViewProvider, vscode.T
         return;
       }
       switch (message.type) {
+        case 'inspectFile':
+          if (message.root === client.workspaceRoot && ['timeline','blame','hunks'].includes(message.mode)) {
+            this.openInspection(client, message.path, message.mode, message.draft);
+          }
+          return;
         case 'historyAction':
           await this.reviewHistory(client, surface, message);
           return;

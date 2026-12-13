@@ -62,6 +62,20 @@ Changelist data is stored in the worktree's Git directory under `ideagit/changel
 - Multiple commit selection with Ctrl/Cmd-click, Shift-click, Shift-arrow keys or right-button dragging
 - A remembered focus mode that expands the commit graph; Blame navigation restores the detail pane automatically
 
+### Edit or reverse commits
+
+Use the Commit overflow menu to amend HEAD with a draft and selected whole files, or undo to the first parent while keeping the index and working files. For message-only changes, right-click HEAD in History. Undo needs a parent commit.
+
+Right-click a commit in History to reset or revert. Soft keeps staging and working files. Mixed requires an empty staging area. Hard requires clean tracked files and checks for obstructing untracked and ignored paths. Revert creates an inverse commit and asks which parent to keep for merges. Coordinate with collaborators before rewriting shared history.
+
+### File inspection and partial commits
+
+Right-click a file in the Explorer, editor or Commit view.
+
+- **File History & Diff** follows renames on HEAD in batches of 80. Open a revision, compare it with the working tree or use Compare from to compare two revisions.
+- **Blame Entire File** shows 250 lines per page. Search by author, hash, summary or code, jump to a line or click a hash to reveal it in History. Local edits are marked Local.
+- **Commit Selected Hunks** commits checked diff blocks in one modified tracked UTF-8 text file. Save edits first. If the file has staged changes, only staged hunks appear. Otherwise the review uses the working tree. Other edits stay in place. Use whole-file commits for additions, deletions, renames, mode changes and binaries.
+
 ### Inline blame
 
 Kivo Git shows a quiet author, relative time, and commit summary after the current line in saved files. It waits until the cursor settles before asking Git, reuses recent results, and hides the annotation while the file has unsaved edits. Hover for the full commit details and a direct **Open commit in History** link, or use **Kivo Git: Show Line Blame** from the editor context menu for its actions.

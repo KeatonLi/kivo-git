@@ -21,6 +21,43 @@ export async function verifyAdvanced(page, open) {
   await page.locator('[data-action="toolbar-more"]').click();
   await page.locator('[data-toolbar-action="amend"]').click();
   assert.equal((await last()).draft, 'Revised subject');
+  await page.locator(".file-row [data-file-menu]").first().click({force:true});
+  await page.locator("[data-file-context-action=timeline]").click();
+  assert.equal(await page.evaluate(() => window.__vscodeMessages.at(-1).mode), "timeline");
+  await verifyFilePanel(page);
   await page.setViewportSize(viewport);
   console.log('History action menus passed.');
+}
+
+async function verifyFilePanel(page) {
+  await page.goto('about:blank');
+  await page.setContent('<header></header><main></main>');
+  await page.evaluate(() => {
+    window.requests = [];
+    window.acquireVsCodeApi = () => ({ postMessage: m => window.requests.push(m) });
+  });
+  await page.addStyleTag({path:'media/file-panel.css'});
+  await page.addScriptTag({path:'media/file-panel.js'});
+  const last = () => page.evaluate(() => window.requests.at(-1));
+  const load = data => page.evaluate(data => {
+    for (const payload of [{type:'loading', mode:data.type, file:'a',draft:'Draft'},data,{type:'idle'}]) {
+      window.dispatchEvent(new MessageEvent('message',{data:payload}));
+    }
+  },data);
+  assert.equal((await last()).type,'ready');
+  await load({type:'timeline',items:['a','b'].map(hash=>({hash,author:'Test',subject:'<x>',date:'2026-01-01',path:'a',status:'M'}))});
+  await page.getByText('Compare from…').last().click();
+  await page.getByText('Compare from b').click();
+  assert.deepEqual(await last(),{type:'diff',index:0,hash:'a',from:'b'});
+  await load({type:'blame',line:251,rows:Array.from({length:251},(_,i)=>({hash:'abcd',author:'Test',email:'test@example.test',subject:'Message',date:100,line:i+1,content:'line '+i}))});
+  assert.equal(await page.locator('.active code').textContent(),'line 250');
+  await page.getByRole('searchbox').fill('line 100');
+  assert.equal(await page.locator('.line').count(),1);
+  await page.locator('.hash').click();
+  assert.equal((await last()).hash,'abcd');
+  await load({type:'hunks',branch:'main',hunks:['@@ a\n+first','@@ b\n+second']});
+  assert.ok(await page.getByText('Commit 0 of 2 hunks').isDisabled());
+  await page.getByRole('checkbox').last().check();
+  await page.getByText('Commit 1 of 2 hunks').click();
+  assert.deepEqual(await last(),{type:'submit',ids:[1],message:'Draft'});
 }

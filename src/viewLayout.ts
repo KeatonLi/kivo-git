@@ -47,7 +47,7 @@ const messagesBySurface: Record<KivoSurface, ReadonlySet<string>> = {
     'moveFileToChangelist',
     'moveSelectedFilesToChangelist',
     'rollbackFiles',
-    'showFileHistory',
+    'inspectFile', 'showFileHistory',
     'showBranchHistory',
     'revealInExplorer',
     'captureCommitReview',

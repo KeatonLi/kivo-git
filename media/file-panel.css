@@ -1,0 +1,30 @@
+body { margin:0 auto; padding:0 16px 24px; color:var(--vscode-foreground); background:var(--vscode-editor-background); font:var(--vscode-font-size,13px) var(--vscode-font-family,sans-serif); }
+header,.bar,label { display:flex; flex-wrap:wrap; align-items:center; gap:6px; }
+header { position:sticky; top:0; z-index:2; padding:12px 0; background:var(--vscode-editor-background); }
+strong { overflow-wrap:anywhere; margin-right:auto; }
+article,section,header { border-bottom:1px solid var(--vscode-panel-border,#8885); }
+article,section { padding:12px 0; }
+main { padding-top:10px; }
+button,textarea,input { border:1px solid transparent; padding:5px 8px; border-radius:3px; color:var(--vscode-input-foreground); background:var(--vscode-input-background); font:inherit; }
+button,label { cursor:pointer; }
+button { color:var(--vscode-button-secondaryForeground); background:var(--vscode-button-secondaryBackground); }
+button:hover { background:var(--vscode-button-secondaryHoverBackground); }
+button:disabled { opacity:.5; cursor:default; }
+.primary,.primary:hover { color:var(--vscode-button-foreground); background:var(--vscode-button-background); }
+:focus-visible { outline:1px solid var(--vscode-focusBorder); }
+.hash { background:transparent; color:var(--vscode-textLink-foreground); font-family:monospace; }
+p,small { color:var(--vscode-descriptionForeground); overflow-wrap:anywhere; }
+.error { color:var(--vscode-errorForeground); }
+textarea { display:block; width:100%; box-sizing:border-box; min-height:58px; margin:8px 0; resize:vertical; }
+input[type=search] { flex:1; }
+input[type=number] { width:6em; }
+.code,pre { overflow:auto; tab-size:4; }
+.code { max-height:calc(100vh - 148px); position:relative; margin-top:12px; }
+.line { display:grid; align-items:center; grid-template-columns:10ch 15ch 12ch 7ch auto; width:max-content; min-width:100%; white-space:pre; line-height:26px; gap:8px; }
+.line span { overflow:hidden; text-overflow:ellipsis; }
+.line:hover { background:var(--vscode-list-hoverBackground); }
+.active { background:var(--vscode-editor-rangeHighlightBackground,#8883); }
+pre,code { font-family:var(--vscode-editor-font-family,monospace); }
+pre div { width:max-content; min-width:100%; line-height:1.5; }
+.add { background:var(--vscode-diffEditor-insertedTextBackground,#27944930); }
+.remove { background:var(--vscode-diffEditor-removedTextBackground,#cd3d3030); }

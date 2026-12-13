@@ -45,7 +45,7 @@
     "LICENSE"
   ],
   "scripts": {
-    "check": "tsc --noEmit && node --check media/graph-layout.js && node --check media/change-selection.js && node --check media/main.js && node --check scripts/release.mjs && node --check scripts/sync-assets.mjs && node --check scripts/verify-vsix.mjs && node --check scripts/test-extension.mjs && node --check scripts/test-webview.mjs && node --check scripts/webview-experience-regressions.mjs && node --check scripts/history-selection-regressions.mjs && node --check scripts/checkout-recovery-regressions.mjs && node --check scripts/motion-regressions.mjs && node --check scripts/visual-server.mjs",
+    "check": "tsc --noEmit && node --check media/graph-layout.js && node --check media/change-selection.js && node --check media/main.js && node --check scripts/release.mjs && node --check scripts/sync-assets.mjs && node --check scripts/verify-vsix.mjs && node --check scripts/test-extension.mjs && node --check scripts/test-webview.mjs && node --check scripts/webview-experience-regressions.mjs && node --check scripts/history-selection-regressions.mjs && node --check scripts/checkout-recovery-regressions.mjs && node --check scripts/motion-regressions.mjs && node --check scripts/visual-server.mjs && node --check media/file-panel.js",
     "sync-assets": "node scripts/sync-assets.mjs",
     "compile": "npm run sync-assets && node esbuild.mjs",
     "watch": "node esbuild.mjs --watch",
@@ -141,6 +141,18 @@
         "command": "ideaGit.showResourceInChanges",
         "title": "Show in Kivo Commit",
         "icon": "$(git-commit)"
+      },
+      {
+        "command": "ideaGit.openFileTimeline",
+        "title": "Kivo Git: File History & Diff"
+      },
+      {
+        "command": "ideaGit.showFileBlame",
+        "title": "Kivo Git: Blame Entire File"
+      },
+      {
+        "command": "ideaGit.commitHunks",
+        "title": "Kivo Git: Commit Selected Hunks"
       }
     ],
     "submenus": [
@@ -167,6 +179,21 @@
           "command": "ideaGit.showLineBlame",
           "when": "editorTextFocus && resourceScheme == file",
           "group": "navigation@5"
+        },
+        {
+          "command": "ideaGit.openFileTimeline",
+          "group": "kivo@1",
+          "when": "editorTextFocus && resourceScheme == file"
+        },
+        {
+          "command": "ideaGit.showFileBlame",
+          "group": "kivo@2",
+          "when": "editorTextFocus && resourceScheme == file"
+        },
+        {
+          "command": "ideaGit.commitHunks",
+          "group": "kivo@3",
+          "when": "editorTextFocus && resourceScheme == file"
         }
       ],
       "explorer/context": [
@@ -192,6 +219,18 @@
         {
           "command": "ideaGit.moveResourceToChangelist",
           "group": "3_changelist@1"
+        },
+        {
+          "command": "ideaGit.openFileTimeline",
+          "group": "1_review@3"
+        },
+        {
+          "command": "ideaGit.showFileBlame",
+          "group": "1_review@4"
+        },
+        {
+          "command": "ideaGit.commitHunks",
+          "group": "1_review@5"
         }
       ]
     },

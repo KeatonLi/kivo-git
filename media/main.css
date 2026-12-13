@@ -430,7 +430,7 @@ body.commit-detail-resizing .commit-detail-splitter::after { top: 50%; transform
 .context-menu { position: fixed; z-index: 19; padding: 3px; border: 1px solid var(--vscode-menu-border, var(--vscode-widget-border, var(--border-subtle))); border-radius: 4px; background: var(--vscode-menu-background, var(--vscode-editorWidget-background, var(--surface-base))); color: var(--vscode-menu-foreground, var(--vscode-foreground)); box-shadow: var(--shadow-popover); animation: branch-context-in 90ms ease; }
 .branch-context-menu { width: min(248px, calc(100vw - 16px)); }
 .commit-context-menu { width: min(270px, calc(100vw - 16px)); max-height: calc(100vh - 16px); overflow-y: auto; }
-.file-context-menu { width: min(278px, calc(100vw - 16px)); }
+.file-context-menu { max-height: calc(100vh - 16px); overflow-y: auto; width: min(278px, calc(100vw - 16px)); }
 .context-menu-title { min-width: 0; display: flex; align-items: center; gap: 7px; padding: 5px 7px 6px; color: var(--muted); }
 .context-menu-title .codicon { color: var(--vscode-icon-foreground, var(--muted)); font-size: 13px; }
 .branch-context-title strong { min-width: 0; overflow: hidden; color: var(--vscode-foreground); text-overflow: ellipsis; white-space: nowrap; font-size: 11px; font-weight: 600; }

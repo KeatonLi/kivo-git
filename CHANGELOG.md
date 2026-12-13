@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Review individual hunks of a tracked text file and commit a subset while preserving other staged and working changes.
+- Browse revision paths across renames, open historical files and compare two revisions. Inspect full-file blame with search, line navigation and links to History.
+
 - Amend the current commit message or include selected whole files from Commit. Undo moves HEAD to its first parent and keeps staged and working changes.
 - Review Soft, Mixed and Hard reset from History. Hard reset requires clean tracked files. Revert creates an inverse commit and supports mainline selection for merges.
 

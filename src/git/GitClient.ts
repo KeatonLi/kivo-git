@@ -1,3 +1,4 @@
+import { FileTools } from './FileTools';
 import { HistoryActions } from './HistoryActions';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -31,6 +32,7 @@ export class GitClient {
   private outgoingCache = new Map<string, Promise<Set<string>>>();
   private pushReviewRevisions = new WeakMap<PushPreview, string>();
 
+  readonly files = new FileTools(this, (args, options, limit) => this.run(args, limit, options));
   readonly history = new HistoryActions(this, args => this.run(args));
   readonly workflows: GitWorkflows;
   constructor(readonly workspaceRoot: string) {
