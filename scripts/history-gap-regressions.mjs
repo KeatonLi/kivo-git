@@ -26,7 +26,8 @@ export async function verifyHistoryGap(page, openSurface) {
       fixture.commits = window.__gapHistory.slice(0, n);
       fixture.commitsHasMore = more;
       fixture.headOid = fixture.commits[0].hash;
-      emit({ type: 'snapshot', payload: fixture });
+      // Like the VS Code message bridge, keep the previous page immutable.
+      emit({ type: 'snapshot', payload: structuredClone(fixture) });
     }, { n, more });
 
     const list = page.locator('[data-graph-list]');
@@ -176,7 +177,7 @@ export async function verifyHistoryGap(page, openSurface) {
     assert.ok(appended.height >= previous.height + 80 * 44 - 1, 'The new rows must extend the scroll range.');
     const highlighted = n => list.evaluate((node, n) =>
       node.querySelector(`[aria-posinset="${n}"]`)?.getAnimations().some(animation =>
-        animation.effect.getKeyframes().some(frame => frame.backgroundColor)), n);
+        !(animation instanceof CSSTransition) && animation.effect.getKeyframes().some(frame => frame.backgroundColor)), n);
     assert.equal(await highlighted(401), true, 'Reveal the boundary when a page arrives.');
     await page.emulateMedia({ reducedMotion: 'reduce' });
     try {
