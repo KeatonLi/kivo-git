@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.10.0 - 2026-12-13
+
 - Align toolbar and menu icons with VS Code. Place incoming and outgoing counts beside their arrows, wrap status hints when needed and keep the full counts in tooltips.
 - Group file, branch and commit actions. Open a context menu with Shift+F10 and use the displayed letter shortcuts. C copies a relative path, branch name or commit hash depending on the menu.
 - Improve light, dark and high-contrast selection states, graph lane spacing and merge markers.
