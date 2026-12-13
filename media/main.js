@@ -716,6 +716,25 @@ function requestMoreHistory(scrollTop, explicit = false) {
   return true;
 }
 
+// If a page arrives while the footer is visible, show where reading resumes.
+// Never scroll to an offscreen prefetch or mark a new HEAD as an older page.
+function highlightHistoryAppend(previous) {
+  if (!previous?.length || !motionEnabled()) return;
+  const commits = graphCommits();
+  const index = previous.length;
+  if (!commits[index] || commits[index - 1].hash !== previous[index - 1].hash) return;
+  const list = app.querySelector('[data-graph-list]');
+  const row = list?.querySelector(`[data-commit][aria-posinset="${index + 1}"]`);
+  if (!row || row.dataset.commit !== commits[index].hash) return;
+  const bounds = row.getBoundingClientRect();
+  const viewport = list.getBoundingClientRect();
+  if (bounds.top >= viewport.bottom || bounds.bottom <= viewport.top) return;
+  playMotion(row, [
+    { backgroundColor: 'color-mix(in srgb, var(--vscode-focusBorder, var(--accent)) 22%, transparent)' },
+    { backgroundColor: 'transparent' }
+  ], { duration: 680, easing: 'ease-out' });
+}
+
 function requestOlderHistoryForHash() {
   if (historySearchActive()) { requestHistorySearch(true, 0); return true; }
   const hashPrefix = ui.graphQuery.trim().toLowerCase();
@@ -1046,7 +1065,7 @@ function keyFor(node) {
 function interactionIdentity(node) {
   if (node.nodeType !== Node.ELEMENT_NODE) return '';
   return [...node.attributes]
-    .filter((attribute) => attribute.name.startsWith('data-') || attribute.name === 'role')
+    .filter(({ name }) => (name.startsWith('data-') && !name.startsWith('data-px-')) || name === 'role')
     .map((attribute) => `${attribute.name}=${attribute.value}`)
     .sort()
     .join('|');
@@ -1065,6 +1084,16 @@ function patchNode(current, desired, pool) {
   for (const attribute of desired.attributes) {
     if (attribute.name === 'value' && current.__kivoHistoryComposing) continue;
     if (current.getAttribute(attribute.name) !== attribute.value) current.setAttribute(attribute.name, attribute.value);
+    // The Webview CSP rejects style attributes in HTML and setAttribute.
+    // Apply numeric lengths via CSSOM during the patch, before any scroll reads.
+    if (attribute.name.startsWith('data-px-') && Number.isFinite(Number(attribute.value))) {
+      current.style.setProperty('--' + attribute.name.slice('data-px-'.length), Number(attribute.value) + 'px');
+    }
+  }
+  if (current.hasAttribute('data-glyph-family')) {
+    current.style.fontFamily = current.dataset.glyphFamily;
+    current.style.color = current.dataset.glyphColor || '';
+    current.style.fontSize = current.dataset.glyphSize || '';
   }
   const desiredChildren = [...desired.childNodes];
   for (let index = 0; index < desiredChildren.length; index += 1) {
@@ -1971,10 +2000,10 @@ function renderChanges(s) {
       ${ui.changeSearchOpen ? `<div class="commit-change-search"><input id="change-search" type="search" aria-label="Search changed files by path or status" placeholder="Path or status…" value="${escapeHtml(ui.changeQuery)}"><select id="change-filter" aria-label="Filter changed files by type or Git state"><option value="all" ${ui.changeFilter === 'all' ? 'selected' : ''}>All changes</option><option value="staged" ${ui.changeFilter === 'staged' ? 'selected' : ''}>Staged</option><option value="worktree" ${ui.changeFilter === 'worktree' ? 'selected' : ''}>Working tree</option><option value="modified" ${ui.changeFilter === 'modified' ? 'selected' : ''}>Modified</option><option value="added" ${ui.changeFilter === 'added' ? 'selected' : ''}>Added</option><option value="deleted" ${ui.changeFilter === 'deleted' ? 'selected' : ''}>Deleted</option><option value="renamed" ${ui.changeFilter === 'renamed' ? 'selected' : ''}>Renamed</option><option value="untracked" ${ui.changeFilter === 'untracked' ? 'selected' : ''}>Untracked</option><option value="conflict" ${ui.changeFilter === 'conflict' ? 'selected' : ''}>Conflicts</option></select><kbd>Esc</kbd></div>` : ''}
       <div class="lists commit-changes-tree" id="kivo-commit-changes">${lists}${!filteredTotal ? `<div class="commit-empty-list ${filtersActive ? 'is-filtered' : 'is-clean'}" role="status">${icon(filtersActive ? 'search' : 'check')}<strong>${filtersActive ? worktreeText('No matching files', '没有符合条件的文件') : worktreeText('Working tree clean', '工作区干净')}</strong>${filtersActive ? `<span>${worktreeText('Try another path or clear your filters.', '请更换路径或清除筛选。')}</span><button class="text-button" data-action="clear-change-filters">${worktreeText('Clear filters', '清除筛选')}</button>` : ''}</div>` : ''}</div>
       <div class="commit-panel-splitter" data-commit-panel-splitter role="separator" aria-label="Resize changes and commit message" aria-controls="kivo-commit-changes kivo-commit-message" aria-orientation="horizontal" aria-valuemin="${COMMIT_PANEL_MIN_HEIGHT}" aria-valuenow="${Math.round(ui.commitMessageHeight)}" tabindex="0" title="Drag to resize. Double-click to reset."></div>
-      <footer class="commit-panel ${ui.commitMessageHeight === 0 ? 'message-collapsed' : ''}" id="kivo-commit-message" ${ui.commitMessageAuto ? '' : `style="--commit-message-height:${Math.round(ui.commitMessageHeight)}px"`}>
+      <footer class="commit-panel ${ui.commitMessageHeight === 0 ? 'message-collapsed' : ''}" id="kivo-commit-message" ${ui.commitMessageAuto ? '' : `data-px-commit-message-height="${Math.round(ui.commitMessageHeight)}"`}>
       <div class="commit-message-heading"><button class="commit-message-label" data-action="edit-commit-message" aria-controls="commit-message" aria-expanded="${ui.commitMessageHeight > 0}" aria-label="${ui.commitMessageHeight > 0 ? 'Collapse' : 'Expand'} commit message" title="${ui.commitMessageHeight > 0 ? 'Collapse' : 'Expand'} commit message">${icon(ui.commitMessageHeight > 0 ? 'chevron-down' : 'chevron-right')}<span>Message</span><span class="commit-message-hint" ${ui.commitMessageHeight > 0 ? 'hidden' : ''}>Expand</span></button><button class="idea-toolbar-button commit-message-tool" data-action="reuse-commit-message" aria-label="Reuse a recent commit message" title="Reuse a recent commit message" ${ui.busy ? 'disabled' : ''}>${icon('history')}</button><button class="idea-toolbar-button commit-message-tool" data-action="open-settings" aria-label="Kivo Git settings" title="Kivo Git settings">${icon('gear')}</button>${!selection.selectedChanges.length ? renderSelectionStatus() : ''}</div>
       ${selection.selectedChanges.length ? renderSelectionStatus() : ''}
-      <textarea id="commit-message" rows="3" placeholder="Commit Message" aria-label="Commit Message" style="height:var(--commit-message-height, clamp(64px, min(20vh, 30vh - 72px), 260px))" spellcheck="true" ${ui.operationKind === 'commit' ? 'disabled' : ''}>${escapeHtml(ui.commitMessage)}</textarea>
+      <textarea id="commit-message" rows="3" placeholder="Commit Message" aria-label="Commit Message" spellcheck="true" ${ui.operationKind === 'commit' ? 'disabled' : ''}>${escapeHtml(ui.commitMessage)}</textarea>
       <div class="commit-actions">
         <button class="primary-button ${ui.operationKind === 'commit' ? 'working' : ''}" data-action="commit" aria-haspopup="dialog" title="${escapeHtml(commitHint)} (${commandKey}+Enter)" ${!canCommit ? 'disabled' : ''}>${ui.operationKind === 'commit' ? `${icon('loading', 'codicon-modifier-spin button-spinner')}<span>Committing…</span>` : '<span>Review Commit…</span>'}</button>
       </div>
@@ -2163,9 +2192,9 @@ function renderFileTypeIcon(change, fileIcons = ui.snapshot?.fileIcons) {
     return `<img class="file-type-icon" src="${escapeHtml(fileIcon.uri)}" alt="" aria-hidden="true">`;
   }
   if (fileIcon?.kind === 'font' && fileIcon.character && /^[a-zA-Z0-9_-]+$/.test(fileIcon.fontFamily || '')) {
-    const color = /^#[0-9a-f]{3,8}$/i.test(fileIcon.color || '') ? `color:${fileIcon.color};` : '';
-    const fontSize = /^\d+(?:\.\d+)?%$/.test(fileIcon.fontSize || '') ? `font-size:${fileIcon.fontSize};` : '';
-    return `<span class="file-type-icon file-type-glyph" aria-hidden="true" style="font-family:${fileIcon.fontFamily};${color}${fontSize}">${escapeHtml(fileIcon.character)}</span>`;
+    const color = /^#[0-9a-f]{3,8}$/i.test(fileIcon.color || '') ? ` data-glyph-color="${fileIcon.color}"` : '';
+    const fontSize = /^\d+(?:\.\d+)?%$/.test(fileIcon.fontSize || '') ? ` data-glyph-size="${fileIcon.fontSize}"` : '';
+    return `<span class="file-type-icon file-type-glyph" aria-hidden="true" data-glyph-family="${fileIcon.fontFamily}"${color}${fontSize}>${escapeHtml(fileIcon.character)}</span>`;
   }
   return icon('file-code', 'file-type-icon file-type-icon-fallback');
 }
@@ -2326,13 +2355,13 @@ function renderCommitFileTree(node, reading, depth = 0, parentPath = '') {
     const compact = compactPathDirectory(name, child);
     const label = compact.segments.join('/');
     const folderPath = parentPath ? `${parentPath}/${label}` : label;
-    return `<div class="commit-file-folder" style="--tree-indent:${indent}px" title="${escapeHtml(folderPath)}">${icon('folder')}<span class="commit-file-folder-name">${renderHistoryPathLabel(label)}</span></div>${renderCommitFileTree(compact.child, reading, depth + 1, folderPath)}`;
+    return `<div class="commit-file-folder" data-px-tree-indent="${indent}" title="${escapeHtml(folderPath)}">${icon('folder')}<span class="commit-file-folder-name">${renderHistoryPathLabel(label)}</span></div>${renderCommitFileTree(compact.child, reading, depth + 1, folderPath)}`;
   }).join('')}${node.leaves.sort((left, right) => left.leaf.localeCompare(right.leaf)).map((file) => {
     const kind = file.status === 'D' ? 'deleted' : file.status === 'A' ? 'added' : 'modified';
     const current = file.path === reading.path;
     const tabStop = current || (!reading.path && !reading.firstSeen);
     reading.firstSeen = true;
-    return `<button class="commit-file tree-file" style="--tree-indent:${indent}px" tabindex="${tabStop ? 0 : -1}" ${current ? 'aria-current="true"' : ''} data-commit-file="${escapeHtml(file.path)}" data-commit-kind="${escapeHtml(file.status)}" data-commit-original="${escapeHtml(file.originalPath || '')}" title="Preview diff for ${escapeHtml(file.path)} · Enter or double-click to pin">${renderFileTypeIcon(file, ui.commitDetails?.fileIcons)}<span class="commit-file-name">${escapeHtml(file.leaf)}</span><span class="status ${kind}">${escapeHtml(file.status)}</span></button>`;
+    return `<button class="commit-file tree-file" data-px-tree-indent="${indent}" tabindex="${tabStop ? 0 : -1}" ${current ? 'aria-current="true"' : ''} data-commit-file="${escapeHtml(file.path)}" data-commit-kind="${escapeHtml(file.status)}" data-commit-original="${escapeHtml(file.originalPath || '')}" title="Preview diff for ${escapeHtml(file.path)} · Enter or double-click to pin">${renderFileTypeIcon(file, ui.commitDetails?.fileIcons)}<span class="commit-file-name">${escapeHtml(file.leaf)}</span><span class="status ${kind}">${escapeHtml(file.status)}</span></button>`;
   }).join('')}`;
 }
 
@@ -2360,7 +2389,7 @@ function renderCommitDetails(s) {
   const body = commitDetailBody(details?.body, commit.subject);
   const readingPath = ui.historyFile?.hash === ui.selectedCommitHash ? ui.historyFile?.path : undefined;
   const reading = { path: details?.files.some(file => file.path === readingPath) ? readingPath : undefined, firstSeen: false };
-  return `<aside class="commit-detail" id="kivo-log-details" data-detail-commit="${escapeHtml(ui.selectedCommitHash)}" aria-label="Commit details" style="--commit-metadata-height:${metadataHeight}px">
+  return `<aside class="commit-detail" id="kivo-log-details" data-detail-commit="${escapeHtml(ui.selectedCommitHash)}" aria-label="Commit details" data-px-commit-metadata-height="${metadataHeight}">
     ${toolbar}
     <div class="commit-metadata" tabindex="0" aria-label="Commit metadata">
       <h3 class="commit-detail-head"><strong title="${escapeHtml(commit.subject)}">${escapeHtml(commit.subject)}</strong></h3>
@@ -2391,7 +2420,7 @@ function renderLogBranchRow(branch, depth = 0, sync = '') {
   const blockedWorktree = branch.occupiedWorktree && branch.occupiedWorktree.status !== 'live';
   const worktreePath = branch.occupiedWorktree?.path || branch.worktreePath;
   const badges = `${branch.current ? '<small class="log-branch-head" title="Current checkout (HEAD)">HEAD</small>' : ''}${sync}${worktreePath ? `<small class="worktree-badge" title="${escapeHtml(worktreePath)}">${blockedWorktree ? 'Worktree unavailable' : 'Worktree'}</small>` : ''}`;
-  const row = `<button class="log-branch-row ${branch.current ? 'current' : ''} ${ui.graphBranchFilter === branch.name ? 'selected' : ''}" style="--tree-indent:${historyTreeIndent(depth)}px" data-log-branch="${escapeHtml(branch.name)}" data-branch-ref="${escapeHtml(branch.name)}" data-branch-remote="${branch.remote ? 'true' : 'false'}" data-branch-kind="${kind}" aria-pressed="${ui.graphBranchFilter === branch.name}" aria-haspopup="menu" title="Show ${escapeHtml(branch.name)} history · Right-click for ${kind} actions">${icon(branch.current && ui.checkoutPending ? 'loading' : branch.remote ? 'cloud' : kind === 'tag' ? 'tag' : 'git-branch', branch.current && ui.checkoutPending ? 'codicon-modifier-spin' : '')}<span class="log-branch-copy">${renderLogBranchLabel(label)}${badges ? `<span class="log-branch-status">${badges}</span>` : ''}</span></button>`;
+  const row = `<button class="log-branch-row ${branch.current ? 'current' : ''} ${ui.graphBranchFilter === branch.name ? 'selected' : ''}" data-px-tree-indent="${historyTreeIndent(depth)}" data-log-branch="${escapeHtml(branch.name)}" data-branch-ref="${escapeHtml(branch.name)}" data-branch-remote="${branch.remote ? 'true' : 'false'}" data-branch-kind="${kind}" aria-pressed="${ui.graphBranchFilter === branch.name}" aria-haspopup="menu" title="Show ${escapeHtml(branch.name)} history · Right-click for ${kind} actions">${icon(branch.current && ui.checkoutPending ? 'loading' : branch.remote ? 'cloud' : kind === 'tag' ? 'tag' : 'git-branch', branch.current && ui.checkoutPending ? 'codicon-modifier-spin' : '')}<span class="log-branch-copy">${renderLogBranchLabel(label)}${badges ? `<span class="log-branch-status">${badges}</span>` : ''}</span></button>`;
   if (branch.remote || branch.current || kind === 'tag' || !branch.upstream || branch.upstreamGone) return row;
   const title = branch.worktreePath ? `Open worktree to update ${branch.name}` : `Update ${branch.name} from ${branch.upstream} (fast-forward only)`;
   return `<div class="log-branch-entry ${ui.graphBranchFilter === branch.name ? 'selected' : ''}">${row}<button class="log-branch-update" data-update-branch="${escapeHtml(branch.name)}" aria-label="${escapeHtml(title)}" title="${escapeHtml(title)}" ${ui.busy ? 'disabled' : ''}>${icon(branch.worktreePath ? 'folder-opened' : 'arrow-down')}</button></div>`;
@@ -2423,7 +2452,7 @@ function renderLogBranchTree(node, depth = 0, parentPath = '', forceExpanded = f
     const label = compact.segments.join('/');
     const folderPath = parentPath ? `${parentPath}/${label}` : label;
     const expanded = forceExpanded || !ui.collapsedLogBranchFolders.has(folderKey);
-    return `<div class="log-branch-folder-node ${expanded ? 'expanded' : 'collapsed'}" data-log-branch-folder-node="${escapeHtml(folderKey)}"><button class="log-branch-folder" style="--tree-indent:${historyTreeIndent(depth)}px" data-log-folder-toggle="${escapeHtml(folderKey)}" aria-expanded="${expanded}" title="${expanded ? 'Collapse' : 'Expand'} ${escapeHtml(folderPath)}">${icon('chevron-right', 'branch-folder-chevron')}<span class="log-branch-folder-name">${renderHistoryPathLabel(label)}</span></button>${expanded ? `<div class="log-branch-folder-children">${renderLogBranchTree(compact.child, depth + 1, folderPath, forceExpanded)}</div>` : ''}</div>`;
+    return `<div class="log-branch-folder-node ${expanded ? 'expanded' : 'collapsed'}" data-log-branch-folder-node="${escapeHtml(folderKey)}"><button class="log-branch-folder" data-px-tree-indent="${historyTreeIndent(depth)}" data-log-folder-toggle="${escapeHtml(folderKey)}" aria-expanded="${expanded}" title="${expanded ? 'Collapse' : 'Expand'} ${escapeHtml(folderPath)}">${icon('chevron-right', 'branch-folder-chevron')}<span class="log-branch-folder-name">${renderHistoryPathLabel(label)}</span></button>${expanded ? `<div class="log-branch-folder-children">${renderLogBranchTree(compact.child, depth + 1, folderPath, forceExpanded)}</div>` : ''}</div>`;
   }).join('')}${node.leaves.sort((left, right) => left.leaf.localeCompare(right.leaf)).map((branch) => renderLogBranchRow(branch, depth)).join('')}`;
 }
 
@@ -2712,15 +2741,15 @@ function renderGraph(s) {
   const detailMinimum = detailUsesRows ? LOG_DETAIL_MIN_HEIGHT : LOG_DETAIL_MIN_WIDTH;
   const detailMaximum = detailUsesRows ? Math.max(LOG_DETAIL_DEFAULT_HEIGHT * 2, detailHeight) : LOG_DETAIL_MAX_WIDTH;
   return `<div class="graph-view log-view" role="tabpanel" aria-label="Kivo Git History">
-    <div class="log-workspace ${ui.historyFocusMode ? 'history-focus' : ''}" style="--log-branch-width:${branchWidth}px;--log-detail-width:${detailWidth}px;--log-detail-height:${detailHeight}px">
+    <div class="log-workspace ${ui.historyFocusMode ? 'history-focus' : ''}" data-px-log-branch-width="${branchWidth}" data-px-log-detail-width="${detailWidth}" data-px-log-detail-height="${detailHeight}">
       ${renderLogActionToolbar(s)}
       ${renderLogBranchPane(s)}
       <div class="log-splitter" data-log-splitter role="separator" aria-label="Resize History branch tree" aria-controls="kivo-log-branches kivo-log-history" aria-orientation="vertical" aria-valuemin="${LOG_BRANCH_MIN_WIDTH}" aria-valuemax="${LOG_BRANCH_MAX_WIDTH}" aria-valuenow="${branchWidth}" tabindex="0" title="Drag to resize the branch tree. Double-click to reset."></div>
       <section class="log-history-pane" id="kivo-log-history" aria-label="Commit history">${renderConflictState(s)}
         ${renderLogFilterBar(s, commits)}
         ${ui.selectedCommitHashes.size > 1 && !ui.commitRangeDragging ? `<div class="history-selection-bar"><span role="status">${ui.selectedCommitHashes.size} commits selected</span>${selectedHistoryCommits().length === 2 ? '<button class="history-selection-action" data-action="compare-selected-commits">Compare…</button>' : ''}<button class="history-selection-action" data-action="cherry-pick-selected" title="${escapeHtml(cherryPickUnavailable() || `Apply to ${s.branch}`)}" ${cherryPickUnavailable() ? 'disabled' : ''}>Cherry-pick…</button><button class="idea-toolbar-button" data-action="close-commit" aria-label="Clear selected commits">${icon('close')}</button></div>` : ''}
-        <div class="log-column-header" aria-hidden="true" style="--graph-width:${graphWidth}px"><span data-log-column="graph">${document.body.dataset.locale === 'zh' ? '分支图' : 'Graph'}</span><span data-log-column="commit">${document.body.dataset.locale === 'zh' ? '提交' : 'Commit'}</span></div>
-        <div class="graph-list ${graph.compressed ? 'graph-compressed' : ''} ${ui.graphLoadingMore ? 'is-loading' : ''}" id="kivo-graph-list" data-graph-list role="listbox" aria-multiselectable="true" aria-label="Commit history${graph.compressed ? `, compact ${laneCount}-lane topology` : ''}" aria-busy="${ui.graphLoadingMore || ui.historyRefLoading || ui.historySearchLoading}" aria-setsize="${commits.length}" style="--lane-count:${laneCount};--graph-width:${graphWidth}px;--graph-row-height:${GRAPH_ROW_HEIGHT}px">${ui.historyRefLoading || ui.historySearchLoading && !commits.length ? `<div class="inline-empty" role="status">${icon('loading', 'codicon-modifier-spin')} ${ui.historyRefLoading ? 'Loading branch history…' : 'Searching complete history…'}</div>` : commits.length ? `<div class="graph-rows" id="kivo-graph-rows"><div class="graph-virtual-spacer" id="kivo-graph-top" aria-hidden="true" style="height:${windowed.topSpacer}px"></div><div class="graph-row-window" id="kivo-graph-window" data-graph-window data-window-start="${windowed.start}" data-window-end="${windowed.end}">${visibleCommits.map((commit, index) => renderHistoryRow(commit, graph, s, windowed.start + index, focusHash)).join('')}</div><div class="graph-virtual-spacer" id="kivo-graph-bottom" aria-hidden="true" style="height:${windowed.bottomSpacer}px"></div></div>` : `<div class="inline-empty" role="status">${ui.historySearchError ? `Search failed. <button data-action="retry-history-search">Retry</button>` : historySearchActive() ? 'No matching commits in this repository' : 'No commits yet'}</div>`}${commits.length && !ui.historyRefLoading ? renderHistoryFooter(hasMore) : ''}</div>
+        <div class="log-column-header" aria-hidden="true" data-px-graph-width="${graphWidth}"><span data-log-column="graph">${document.body.dataset.locale === 'zh' ? '分支图' : 'Graph'}</span><span data-log-column="commit">${document.body.dataset.locale === 'zh' ? '提交' : 'Commit'}</span></div>
+        <div class="graph-list ${graph.compressed ? 'graph-compressed' : ''} ${ui.graphLoadingMore ? 'is-loading' : ''}" id="kivo-graph-list" data-graph-list role="listbox" aria-multiselectable="true" aria-label="Commit history${graph.compressed ? `, compact ${laneCount}-lane topology` : ''}" aria-busy="${ui.graphLoadingMore || ui.historyRefLoading || ui.historySearchLoading}" aria-setsize="${commits.length}" data-px-graph-width="${graphWidth}" data-px-graph-row-height="${GRAPH_ROW_HEIGHT}">${ui.historyRefLoading || ui.historySearchLoading && !commits.length ? `<div class="inline-empty" role="status">${icon('loading', 'codicon-modifier-spin')} ${ui.historyRefLoading ? 'Loading branch history…' : 'Searching complete history…'}</div>` : commits.length ? `<div class="graph-rows" id="kivo-graph-rows"><div class="graph-virtual-spacer" id="kivo-graph-top" aria-hidden="true" data-px-spacer-height="${windowed.topSpacer}"></div><div class="graph-row-window" id="kivo-graph-window" data-graph-window data-window-start="${windowed.start}" data-window-end="${windowed.end}">${visibleCommits.map((commit, index) => renderHistoryRow(commit, graph, s, windowed.start + index, focusHash)).join('')}</div><div class="graph-virtual-spacer" id="kivo-graph-bottom" aria-hidden="true" data-px-spacer-height="${windowed.bottomSpacer}"></div></div>` : `<div class="inline-empty" role="status">${ui.historySearchError ? `Search failed. <button data-action="retry-history-search">Retry</button>` : historySearchActive() ? 'No matching commits in this repository' : 'No commits yet'}</div>`}${commits.length && !ui.historyRefLoading ? renderHistoryFooter(hasMore) : ''}</div>
       </section>
       <div class="log-detail-splitter" data-log-detail-splitter role="separator" aria-label="Resize commit history and details" aria-controls="kivo-log-history kivo-log-details" aria-orientation="${detailUsesRows ? 'horizontal' : 'vertical'}" aria-valuemin="${detailMinimum}" aria-valuemax="${detailMaximum}" aria-valuenow="${detailSize}" tabindex="0" title="Drag to resize. Double-click to reset."></div>
       ${renderCommitDetails(s)}
@@ -4730,6 +4759,7 @@ window.addEventListener('message', (event) => {
     const { key, scopeKey } = ui.historySearchRequest;
     const list = app.querySelector('[data-graph-list]');
     const retainPosition = ui.historySearch?.scopeKey === scopeKey;
+    const previousPage = retainPosition && ui.graphLoadingMore ? ui.historySearch.commits : undefined;
     const anchor = retainPosition && captureReadingAnchor(list, '[data-hash]');
     const position = list?.scrollTop ?? ui.graphScrollTop;
     ui.historySearchLimit = ui.historySearchRequest.limit;
@@ -4752,6 +4782,7 @@ window.addEventListener('message', (event) => {
       }
       reconcileHistorySelection();
       render();
+      highlightHistoryAppend(previousPage);
     }
     return;
   }
@@ -4860,6 +4891,8 @@ window.addEventListener('message', (event) => {
     ui.canInitializeRepository = false;
     ui.emptyWorkspaceName = undefined;
     const previousCommitCount = ui.snapshot?.commits.length;
+    const previousPage = ui.graphLoadingMore && !historySearchActive() && ui.snapshot?.root === message.payload.root
+      ? graphCommits() : undefined;
     const fingerprint = JSON.stringify(message.payload);
     if (fingerprint === lastSnapshot && !ui.historyRefLoading && !ui.graphLoadingMore) return;
     if (ui.commitReviewOpen && ui.commitReview && commitReviewScope(message.payload, ui.commitReview.paths) !== ui.commitReview.scope) {
@@ -4951,6 +4984,7 @@ window.addEventListener('message', (event) => {
     persist();
     render();
     if (previousRoot !== nextRoot) restoreGraphScroll(ui.graphScrollTop);
+    else if (!ui.graphLoadingMore) highlightHistoryAppend(previousPage);
     if (ui.pendingRevealHash && message.payload.commits.some((commit) => commit.hash === ui.pendingRevealHash)) {
       const hash = ui.pendingRevealHash;
       ui.pendingRevealHash = undefined;

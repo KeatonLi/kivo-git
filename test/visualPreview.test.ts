@@ -15,6 +15,15 @@ describe('visual parity fixture', () => {
     expect(fixture).toContain('type: message.type');
   });
 
+  it('exercises the same content policy as the VS Code Webview', async () => {
+    const host = await readFile(path.join(root, 'src', 'IdeaGitViewProvider.ts'), 'utf8');
+    const fixture = await readFile(path.join(root, 'test', 'visual-preview.html'), 'utf8');
+    const policy = (html: string) => html.match(/http-equiv="Content-Security-Policy" content="([^"]+)"/)?.[1];
+    const expected = policy(host)?.replaceAll('${webview.cspSource}', "'self'").replaceAll('${nonce}', 'KivoTest');
+    expect(expected).toBeTruthy();
+    expect(policy(fixture)).toBe(expected);
+  });
+
   it('provides empty-list state and records messages for browser E2E assertions', async () => {
     const fixture = await readFile(path.join(root, 'test', 'visual-preview.html'), 'utf8');
     expect(fixture).toContain("get('state') === 'empty'");

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fix History getting stuck on the same commits while the count grows. Virtual rows now reserve their full scroll space under the VS Code Webview content policy. The first new row briefly highlights when it replaces the loading button.
+
 - Keep Changes and Message in two resizable panes. The list keeps its space when the working tree becomes clean. Double-click the divider to restore automatic sizing.
 - Prefetch older commits as you approach the bottom of History, resume after Git operations, and keep the current row in view. Use the footer to retry if loading fails.
 

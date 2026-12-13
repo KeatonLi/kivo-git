@@ -3,10 +3,12 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
+    <!-- Mirror IdeaGitViewProvider.html so inline styles fail here as they do in VS Code. -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self' 'nonce-KivoTest'; font-src 'self'; img-src 'self' data:; script-src 'nonce-KivoTest';">
     <title>Kivo Git visual fixture</title>
     <link rel="stylesheet" href="/media/codicons/codicon.css">
     <link rel="stylesheet" href="/media/main.css">
-    <style>
+    <style nonce="KivoTest">
       :root {
         --vscode-font-family: Inter, "Segoe UI", sans-serif;
         --vscode-foreground: #c9cbd1;
@@ -44,7 +46,7 @@
   <body class="parity-mode" data-surface="history">
     <main id="app"></main>
     <div id="toast-region"></div>
-    <script>
+    <script nonce="KivoTest">
       const visualSurface = new URLSearchParams(location.search).get('surface') === 'changes' ? 'changes' : 'history';
       document.body.dataset.surface = visualSurface;
       const fixture = {
@@ -230,10 +232,10 @@
         }
       });
     </script>
-    <script src="/media/graph-layout.js"></script>
-    <script src="/media/change-selection.js"></script>
-    <script src="/media/main.js"></script>
-    <script>
+    <script nonce="KivoTest" src="/media/graph-layout.js"></script>
+    <script nonce="KivoTest" src="/media/change-selection.js"></script>
+    <script nonce="KivoTest" src="/media/main.js"></script>
+    <script nonce="KivoTest">
       const initialState = new URLSearchParams(location.search).get('state');
       if (initialState === 'loading') emit({ type: 'repositoryLoading' });
       else if (initialState === 'no-repository') emit({ type: 'empty', reason: 'no-repository', message: 'Open a folder containing a Git repository.' });

@@ -181,7 +181,7 @@ async function verifyHistoryViewportCoverage(page, openHistory) {
   });
   await covered('Clamped restore with an unchanged native scroll position');
 
-  await page.addStyleTag({ content: '.graph-row[aria-posinset$="3"] { min-height: 64px; }' });
+  await page.evaluate(() => document.querySelector('style').sheet.insertRule('.graph-row[aria-posinset$="3"] { min-height: 64px; }'));
   const fastJumpTop = await page.evaluate(() => {
     const list = document.querySelector('[data-graph-list]');
     // Send a fresh snapshot before Chromium dispatches the scrollbar event.
@@ -225,6 +225,11 @@ try {
   });
   page = await browser.newPage({ viewport: { width: 360, height: 820 } });
   const pageErrors = [];
+  await page.addInitScript(() => {
+    document.addEventListener('securitypolicyviolation', event => {
+      throw new Error(`Webview CSP violation: ${event.effectiveDirective} at ${event.sourceFile}:${event.lineNumber}`);
+    });
+  });
   page.on('pageerror', (error) => pageErrors.push(error.message));
 
   await verifyDiffReadingPosition(page, query => openSurface(page, query));
@@ -957,7 +962,7 @@ try {
   await page.locator('.commit-file').first().click();
   assert.ok(await page.evaluate(() => window.__vscodeMessages.some((message) => message.type === 'openCommitDiff' && message.hash === '2d4411f0a1b2c3d4e5f678901234567890abcd12')), 'Opening a changed file should request its diff in VS Code.');
   assert.equal(await page.locator('[data-action="load-more-commits"]').count(), 1, 'History offers an accessible paging fallback as well as automatic scrolling.');
-  await page.addStyleTag({ content: '.graph-list[data-graph-list] { max-height: 120px !important; }' });
+  await page.evaluate(() => document.querySelector('style').sheet.insertRule('.graph-list[data-graph-list] { max-height: 120px !important; }'));
   await page.locator('[data-graph-list]').evaluate((list) => {
     list.scrollTop = Math.max(0, list.scrollHeight - list.clientHeight - 40);
     list.dispatchEvent(new Event('scroll'));
