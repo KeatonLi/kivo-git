@@ -379,7 +379,7 @@ try {
   assert.equal(await page.locator('[data-recent-file]').count(), 8, 'Large commits keep the existing compact eight-file preview.');
   assert.match(await page.locator('.commit-recent-preview').textContent(), /4 more in History/);
   await page.locator('[data-recent-commit]').nth(4).click();
-  const historyIconColor = await page.locator('.commit-toolbar [data-action="show-log"] svg').evaluate((element) => getComputedStyle(element).color);
+  const historyIconColor = await page.locator('.commit-toolbar [data-action="show-log"] .codicon-source-control').evaluate((element) => getComputedStyle(element).color);
   const branchIconColor = await page.locator('.commit-header-branch .codicon-git-branch').evaluate((element) => getComputedStyle(element).color);
   assert.equal(historyIconColor, branchIconColor, 'The History shortcut should use the same normal accent as Branches.');
 
