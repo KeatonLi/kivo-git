@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 
 export async function verifyAdvanced(page, open) {
+  const viewport = page.viewportSize();
   await page.setViewportSize({ width: 1300, height: 500 });
   await open('surface=history');
   const row = page.locator('[data-commit]').first();
@@ -20,5 +21,6 @@ export async function verifyAdvanced(page, open) {
   await page.locator('[data-action="toolbar-more"]').click();
   await page.locator('[data-toolbar-action="amend"]').click();
   assert.equal((await last()).draft, 'Revised subject');
+  await page.setViewportSize(viewport);
   console.log('History action menus passed.');
 }
