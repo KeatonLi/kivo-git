@@ -27,7 +27,6 @@ const COMMIT_PANEL_MAX_HEIGHT = 320;
 const COMMIT_PANEL_DEFAULT_HEIGHT = 64;
 const BRANCH_PAGE_SIZE = 36;
 const GRAPH_MAX_WIDTH = 132;
-const GRAPH_LANE_WIDTH = 14;
 const GRAPH_MIN_WIDTH = 64;
 const GRAPH_ROW_HEIGHT = 44;
 const GRAPH_VIRTUAL_OVERSCAN = 12;
@@ -627,16 +626,7 @@ let historyGraphMetrics;
 function graphLayoutFor(commits) {
   const maximumWidth = Math.floor(graphWidthBudget());
   if (historyGraphMetrics?.commits === commits && historyGraphMetrics.maximumWidth === maximumWidth) return historyGraphMetrics.graph;
-  const layout = globalThis.KivoGraphLayout?.layout;
-  let graph;
-  if (typeof layout === 'function') graph = layout(commits, { maximumWidth, laneWidth: GRAPH_LANE_WIDTH });
-  else {
-    let laneCount = 1;
-    for (const commit of commits) for (const lane of [commit.lane, ...(commit.incomingLanes || []), ...(commit.parentLanes || [])]) laneCount = Math.max(laneCount, lane + 1);
-    const laneWidth = Math.min(GRAPH_LANE_WIDTH, (maximumWidth - 20) / laneCount);
-    const graphWidth = Math.max(GRAPH_MIN_WIDTH, Math.ceil(laneCount * laneWidth + 20));
-    graph = { laneCount, laneWidth, graphWidth, nodeRadius: 2.7, mergeNodeRadius: 3.6, compressed: laneWidth < GRAPH_LANE_WIDTH };
-  }
+  const graph = globalThis.KivoGraphLayout.layout(commits, { maximumWidth });
   historyGraphMetrics = { commits, maximumWidth, graph };
   return graph;
 }
@@ -2269,53 +2259,68 @@ function renderUnpushedBadge(commit) {
   return `<span class="unpushed-badge" role="img" title="${escapeHtml(label)}" aria-label="${escapeHtml(label)}">${icon('arrow-up')}<span>Unpushed</span></span>`;
 }
 
-function graphPoint(lane, laneWidth = 18) {
-  return 13 + lane * laneWidth;
+// If the common parent is on the next row, round into the actual node.
+// Read neighbors from the full list so a virtual window boundary is invisible.
+function joinsNextRow(child, parent) {
+  return child?.parents?.length === 1 && parent && child.parents[0] === parent.hash &&
+    child.lane !== parent.lane && child.parentLanes?.[0] === parent.lane &&
+    child.laneTransitions?.some(route => route.kind === 'through' && route.to === parent.lane);
 }
 
-function renderGraphSvg(commit, graph, rowHeight = GRAPH_ROW_HEIGHT) {
+function renderGraphSvg(commits, index, graph, rowHeight = GRAPH_ROW_HEIGHT) {
+  const commit = commits[index];
+  const previous = commits[index - 1];
+  const { graphWidth, origin } = graph;
+  const { laneWidth, nodeRadius, mergeNodeRadius } = graph.rows[index] || graph;
+  const point = lane => origin + lane * laneWidth;
+  const x = point(commit.lane);
+  const mid = rowHeight / 2;
   const lines = [];
-  const laneStyle = lane => `data-lane="${lane}"`;
-  const { laneWidth, graphWidth, nodeRadius, mergeNodeRadius } = graph;
-  const midpoint = rowHeight / 2;
+  const edge = (kind, lane, path, color = lane) => {
+    lines.push(`<path class="graph-edge ${kind} graph-lane-${color % 6}" data-lane="${lane}" d="${path}"/>`);
+  };
   const transitions = commit.laneTransitions || [];
-  const throughTransitions = transitions.filter((transition) => transition.kind === 'through');
-  const parentTransitions = transitions.filter((transition) => transition.kind === 'parent');
-  if (throughTransitions.length || parentTransitions.length || commit.hasIncoming !== undefined) {
-    for (const transition of throughTransitions) {
-      const from = graphPoint(transition.from, laneWidth);
-      const to = graphPoint(transition.to, laneWidth);
-      const path = from === to ? `M ${from} 0 V ${rowHeight}` : `M ${from} 0 C ${from} ${midpoint * .82}, ${to} ${midpoint * 1.18}, ${to} ${rowHeight}`;
-      lines.push(`<path class="graph-edge through graph-lane-${transition.from % 6}" ${laneStyle(transition.from)} d="${path}"/>`);
-    }
-    if (commit.hasIncoming) {
-      const x = graphPoint(commit.lane, laneWidth);
-      lines.push(`<path class="graph-edge incoming graph-lane-${commit.lane % 6}" ${laneStyle(commit.lane)} d="M ${x} 0 V ${midpoint}"/>`);
-    }
-    for (const transition of parentTransitions) {
-      const from = graphPoint(commit.lane, laneWidth);
-      const to = graphPoint(transition.to, laneWidth);
-      const path = from === to ? `M ${from} ${midpoint} V ${rowHeight}` : `M ${from} ${midpoint} C ${from} ${midpoint + midpoint * .48}, ${to} ${midpoint + midpoint * .52}, ${to} ${rowHeight}`;
-      lines.push(`<path class="graph-edge outgoing graph-lane-${transition.to % 6}" ${laneStyle(transition.to)} d="${path}"/>`);
-    }
-  } else {
-    for (const incomingLane of commit.incomingLanes || []) {
-      const from = graphPoint(incomingLane, laneWidth);
-      const to = graphPoint(commit.lane, laneWidth);
-      lines.push(`<path class="graph-edge incoming graph-lane-${incomingLane % 6}" ${laneStyle(incomingLane)} d="M ${from} 0 C ${from} ${midpoint * .48}, ${to} ${midpoint * .56}, ${to} ${midpoint}"/>`);
-    }
-    for (const parentLane of commit.parentLanes || []) {
-      const from = graphPoint(commit.lane, laneWidth);
-      const to = graphPoint(parentLane, laneWidth);
-      lines.push(`<path class="graph-edge outgoing graph-lane-${parentLane % 6}" ${laneStyle(parentLane)} d="M ${from} ${midpoint} C ${from} ${midpoint + midpoint * .44}, ${to} ${midpoint + midpoint * .52}, ${to} ${rowHeight}"/>`);
-    }
+  const through = transitions.filter(route => route.kind === 'through');
+  for (const route of through) {
+    const from = point(route.from);
+    const to = point(route.to);
+    edge('through', route.from, from === to ? `M ${from} 0 V ${rowHeight}`
+      : `M ${from} 0 C ${from} ${mid * .82}, ${to} ${mid * 1.18}, ${to} ${rowHeight}`);
   }
-  const ring = commit.parents?.length > 1 && !graph.compressed
-    ? `<circle class="merge-ring graph-lane-${commit.lane % 6}" cx="${graphPoint(commit.lane, laneWidth)}" cy="${midpoint}" r="${mergeNodeRadius + 1.5}"/>` : '';
-  const halo = !ring && laneWidth >= 8
-    ? `<circle class="selection-halo graph-lane-${commit.lane % 6}" cx="${graphPoint(commit.lane, laneWidth)}" cy="${midpoint}" r="${Math.min(nodeRadius + 1.7, laneWidth / 2 - .6)}"/>` : '';
-  const node = `<circle class="graph-node graph-lane-${commit.lane % 6} ${commit.parents?.length > 1 ? 'merge' : ''}" ${laneStyle(commit.lane)} cx="${graphPoint(commit.lane, laneWidth)}" cy="${midpoint}" r="${commit.parents?.length > 1 ? mergeNodeRadius : nodeRadius}"/>`;
-  return `<svg class="graph-svg" viewBox="0 0 ${graphWidth} ${rowHeight}" preserveAspectRatio="none" aria-hidden="true">${lines.join('')}</svg><svg class="graph-node-svg" viewBox="0 0 ${graphWidth} ${rowHeight}" aria-hidden="true">${ring}${halo}${node}</svg>`;
+  const routed = transitions.length || commit.hasIncoming !== undefined;
+  const incoming = routed ? (commit.hasIncoming ? [commit.lane] : []) : commit.incomingLanes || [];
+  for (const lane of incoming) {
+    const from = point(lane);
+    edge('incoming', lane, from === x ? `M ${x} 0 V ${mid}`
+      : `M ${from} 0 C ${from} ${mid / 2}, ${x} ${mid / 2}, ${x} ${mid}`);
+  }
+  if (joinsNextRow(previous, commit)) {
+    // The previous section may have used a different lane spacing.
+    const from = origin + previous.lane * (graph.rows[index - 1] || graph).laneWidth;
+    edge('incoming', previous.lane, `M ${from} 0 C ${from} ${mid * .65}, ${x + (from - x) * .65} ${mid}, ${x} ${mid}`);
+  }
+  const parents = routed ? transitions.filter(route => route.kind === 'parent').map(route => route.to) : commit.parentLanes || [];
+  for (const lane of parents) {
+    const to = point(lane);
+    // Keep the side branch's color right up to the line it rejoins.
+    const returning = through.some(route => route.to === lane);
+    if (returning && joinsNextRow(commit, commits[index + 1])) {
+      edge('outgoing', lane, `M ${x} ${mid} V ${rowHeight}`, commit.lane);
+      continue;
+    }
+    const path = x === to ? `M ${x} ${mid} V ${rowHeight}`
+      : `M ${x} ${mid} C ${x + (to - x) * .65} ${mid}, ${to} ${mid * 1.35}, ${to} ${rowHeight}`;
+    edge('outgoing', lane, path, returning && parents.length === 1 ? commit.lane : lane);
+  }
+  const merge = commit.parents?.length > 1;
+  const radius = merge ? mergeNodeRadius : nodeRadius;
+  const laneClass = `graph-lane-${commit.lane % 6}`;
+  const halo = laneWidth >= 12
+    ? `<circle class="selection-halo ${laneClass}" cx="${x}" cy="${mid}" r="${Math.min(radius + 3.5, laneWidth / 2 - .5)}"/>` : '';
+  const node = `<circle class="graph-node ${laneClass}${merge ? ' merge' : ''}" data-lane="${commit.lane}" cx="${x}" cy="${mid}" r="${radius}"/>`;
+  const viewBox = `0 0 ${graphWidth} ${rowHeight}`;
+  const tight = laneWidth < 11 ? ' graph-tight' : '';
+  return `<svg class="graph-svg${tight}" viewBox="${viewBox}" preserveAspectRatio="none" aria-hidden="true">${lines.join('')}</svg><svg class="graph-node-svg${tight}" viewBox="${viewBox}" aria-hidden="true">${halo}${node}</svg>`;
 }
 
 function buildPathTree(items) {
@@ -2700,12 +2705,13 @@ function renderLogDate(date) {
   return `<time class="log-date" datetime="${escapeHtml(date)}" title="${escapeHtml(full)}" aria-label="${escapeHtml(full)}"><span class="log-time-compact" aria-hidden="true">${escapeHtml(label)}</span></time>`;
 }
 
-function renderHistoryRow(commit, graph, snapshot, index, focusHash) {
+function renderHistoryRow(commits, graph, snapshot, index, focusHash) {
+  const commit = commits[index];
   const isHead = snapshot.headOid ? snapshot.headOid === commit.hash : commit.refs?.some(ref => ref.current);
   const { title, issue } = renderHistorySubject(commit, snapshot.repositoryName, isHead ? snapshot.branch : undefined);
   const selected = ui.selectedCommitHashes.has(commit.hash);
   return `<article class="graph-row ${commit.unpushedTo ? 'unpushed' : ''} ${commit.parents.length > 1 ? 'merge-row' : ''} ${selected ? 'selected' : ''}"${isHead ? ' data-history-head="true"' : ''} data-commit="${escapeHtml(commit.hash)}" data-hash="${escapeHtml(commit.hash)}" role="option" aria-selected="${selected}" aria-posinset="${index + 1}" tabindex="${focusHash === commit.hash ? '0' : '-1'}">
-    <div class="graph-canvas">${renderGraphSvg(commit, graph)}</div><div class="graph-commit">${title}<div class="log-meta"><span class="log-author">${renderCommitAuthor(commit.author)}</span><code title="${escapeHtml(commit.hash)}">${escapeHtml(commit.shortHash)}</code>${issue}${renderUnpushedBadge(commit)}${renderRowRefs(commit.refs)}${renderLogDate(commit.date)}</div></div><span class="commit-row-menu" data-commit-row-menu aria-hidden="true" title="Commit actions">${icon('ellipsis')}</span>
+    <div class="graph-canvas">${renderGraphSvg(commits, index, graph)}</div><div class="graph-commit">${title}<div class="log-meta"><span class="log-author">${renderCommitAuthor(commit.author)}</span><code title="${escapeHtml(commit.hash)}">${escapeHtml(commit.shortHash)}</code>${issue}${renderUnpushedBadge(commit)}${renderRowRefs(commit.refs)}${renderLogDate(commit.date)}</div></div><span class="commit-row-menu" data-commit-row-menu aria-hidden="true" title="Commit actions">${icon('ellipsis')}</span>
   </article>`;
 }
 
@@ -2749,7 +2755,7 @@ function renderGraph(s) {
         ${renderLogFilterBar(s, commits)}
         ${ui.selectedCommitHashes.size > 1 && !ui.commitRangeDragging ? `<div class="history-selection-bar"><span role="status">${ui.selectedCommitHashes.size} commits selected</span>${selectedHistoryCommits().length === 2 ? '<button class="history-selection-action" data-action="compare-selected-commits">Compare…</button>' : ''}<button class="history-selection-action" data-action="cherry-pick-selected" title="${escapeHtml(cherryPickUnavailable() || `Apply to ${s.branch}`)}" ${cherryPickUnavailable() ? 'disabled' : ''}>Cherry-pick…</button><button class="idea-toolbar-button" data-action="close-commit" aria-label="Clear selected commits">${icon('close')}</button></div>` : ''}
         <div class="log-column-header" aria-hidden="true" data-px-graph-width="${graphWidth}"><span data-log-column="graph">${document.body.dataset.locale === 'zh' ? '分支图' : 'Graph'}</span><span data-log-column="commit">${document.body.dataset.locale === 'zh' ? '提交' : 'Commit'}</span></div>
-        <div class="graph-list ${graph.compressed ? 'graph-compressed' : ''} ${ui.graphLoadingMore ? 'is-loading' : ''}" id="kivo-graph-list" data-graph-list role="listbox" aria-multiselectable="true" aria-label="Commit history${graph.compressed ? `, compact ${laneCount}-lane topology` : ''}" aria-busy="${ui.graphLoadingMore || ui.historyRefLoading || ui.historySearchLoading}" aria-setsize="${commits.length}" data-px-graph-width="${graphWidth}" data-px-graph-row-height="${GRAPH_ROW_HEIGHT}">${ui.historyRefLoading || ui.historySearchLoading && !commits.length ? `<div class="inline-empty" role="status">${icon('loading', 'codicon-modifier-spin')} ${ui.historyRefLoading ? 'Loading branch history…' : 'Searching complete history…'}</div>` : commits.length ? `<div class="graph-rows" id="kivo-graph-rows"><div class="graph-virtual-spacer" id="kivo-graph-top" aria-hidden="true" data-px-spacer-height="${windowed.topSpacer}"></div><div class="graph-row-window" id="kivo-graph-window" data-graph-window data-window-start="${windowed.start}" data-window-end="${windowed.end}">${visibleCommits.map((commit, index) => renderHistoryRow(commit, graph, s, windowed.start + index, focusHash)).join('')}</div><div class="graph-virtual-spacer" id="kivo-graph-bottom" aria-hidden="true" data-px-spacer-height="${windowed.bottomSpacer}"></div></div>` : `<div class="inline-empty" role="status">${ui.historySearchError ? `Search failed. <button data-action="retry-history-search">Retry</button>` : historySearchActive() ? 'No matching commits in this repository' : 'No commits yet'}</div>`}${commits.length && !ui.historyRefLoading ? renderHistoryFooter(hasMore) : ''}</div>
+        <div class="graph-list ${graph.compressed ? 'graph-compressed' : ''} ${ui.graphLoadingMore ? 'is-loading' : ''}" id="kivo-graph-list" data-graph-list role="listbox" aria-multiselectable="true" aria-label="Commit history${graph.compressed ? `, compact ${laneCount}-lane topology` : ''}" aria-busy="${ui.graphLoadingMore || ui.historyRefLoading || ui.historySearchLoading}" aria-setsize="${commits.length}" data-px-graph-width="${graphWidth}" data-px-graph-row-height="${GRAPH_ROW_HEIGHT}">${ui.historyRefLoading || ui.historySearchLoading && !commits.length ? `<div class="inline-empty" role="status">${icon('loading', 'codicon-modifier-spin')} ${ui.historyRefLoading ? 'Loading branch history…' : 'Searching complete history…'}</div>` : commits.length ? `<div class="graph-rows" id="kivo-graph-rows"><div class="graph-virtual-spacer" id="kivo-graph-top" aria-hidden="true" data-px-spacer-height="${windowed.topSpacer}"></div><div class="graph-row-window" id="kivo-graph-window" data-graph-window data-window-start="${windowed.start}" data-window-end="${windowed.end}">${visibleCommits.map((_, index) => renderHistoryRow(commits, graph, s, windowed.start + index, focusHash)).join('')}</div><div class="graph-virtual-spacer" id="kivo-graph-bottom" aria-hidden="true" data-px-spacer-height="${windowed.bottomSpacer}"></div></div>` : `<div class="inline-empty" role="status">${ui.historySearchError ? `Search failed. <button data-action="retry-history-search">Retry</button>` : historySearchActive() ? 'No matching commits in this repository' : 'No commits yet'}</div>`}${commits.length && !ui.historyRefLoading ? renderHistoryFooter(hasMore) : ''}</div>
       </section>
       <div class="log-detail-splitter" data-log-detail-splitter role="separator" aria-label="Resize commit history and details" aria-controls="kivo-log-history kivo-log-details" aria-orientation="${detailUsesRows ? 'horizontal' : 'vertical'}" aria-valuemin="${detailMinimum}" aria-valuemax="${detailMaximum}" aria-valuenow="${detailSize}" tabindex="0" title="Drag to resize. Double-click to reset."></div>
       ${renderCommitDetails(s)}

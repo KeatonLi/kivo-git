@@ -63,6 +63,44 @@ export async function openDenseHistory(page, openSurface) {
   return { head: commits[0].hash, inspected: commits[3].hash, bend: commits[5].hash, keyboard: commits[4].hash };
 }
 
+async function verifyRoundedJoin(page, openSurface) {
+  const { head } = await openDenseHistory(page, openSurface);
+  // A two-lane fork immediately followed by the 12-lane merge above.
+  // The incoming bend must start at the old spacing and end on the new node.
+  await page.evaluate(({ top, side, head }) => {
+    const [base, ...rest] = fixture.commits;
+    fixture.commits = [
+      { ...base, hash: top, parents: [head, side], parentLanes: [0, 1],
+        laneTransitions: [0, 1].map(to => ({ kind: 'parent', from: 0, to })) },
+      { ...base, hash: side, parents: [head], refs: [], lane: 1, hasIncoming: true,
+        incomingLanes: [0, 1], parentLanes: [0], laneTransitions: [
+          { kind: 'through', from: 0, to: 0 }, { kind: 'parent', from: 1, to: 0 }] },
+      { ...base, hasIncoming: true, incomingLanes: [0], refs: [] }, ...rest
+    ];
+    fixture.headOid = top;
+    fixture.branches[0].oid = top;
+    emit({ type: 'snapshot', payload: fixture });
+  }, { top: hash(1001), side: hash(1002), head });
+  const join = page.locator(`[data-commit="${head}"] .incoming[data-lane="1"]`);
+  await join.waitFor();
+  const result = await join.evaluate(curve => {
+    const row = curve.closest('.graph-row');
+    const side = row.previousElementSibling.querySelector('.graph-node');
+    const node = row.querySelector('.graph-node');
+    const end = curve.getPointAtLength(curve.getTotalLength());
+    return {
+      gap: Math.abs(curve.getPointAtLength(0).x - side.cx.baseVal.value),
+      distance: Math.hypot(end.x - node.cx.baseVal.value, end.y - node.cy.baseVal.value),
+      sameColor: getComputedStyle(curve).stroke === getComputedStyle(side).fill,
+      spacing: side.cx.baseVal.value - node.cx.baseVal.value,
+      merge: getComputedStyle(node).fill !== getComputedStyle(node).stroke
+    };
+  });
+  assert.ok(result.gap < .01 && result.distance < .01, 'The rail must connect without gaps, even across a spacing change.');
+  assert.equal(result.spacing, 18);
+  assert.ok(result.sameColor && result.merge, 'A solid side commit leads to a distinct merge ring.');
+}
+
 async function edgeState(row) {
   return row.locator('.graph-edge').evaluateAll(edges => edges.map(edge => {
     const style = getComputedStyle(edge);
@@ -439,6 +477,7 @@ export async function verifyHistoryPresentation(page, openSurface) {
   await page.emulateMedia({ reducedMotion: 'reduce' });
   try {
     await verifyFilterDisclosure(page, openSurface);
+    await verifyRoundedJoin(page, openSurface);
     await verifyGraphAndDetails(page, openSurface);
     await verifyHistoryDensity(page, openSurface);
     console.log('History presentation passed: dense topology, lane hierarchy, row actions, branch and search fit, and exact commit details.');

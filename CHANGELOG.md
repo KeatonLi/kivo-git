@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Make History easier to trace with solid commit dots, open merge rings and rounded branch connections. Keep unrelated lines in place and tighten spacing only where many branches overlap.
+
 - Fix History getting stuck on the same commits while the count grows. Virtual rows now reserve their full scroll space under the VS Code Webview content policy. The first new row briefly highlights when it replaces the loading button.
 
 - Keep Changes and Message in two resizable panes. The list keeps its space when the working tree becomes clean. Double-click the divider to restore automatic sizing.

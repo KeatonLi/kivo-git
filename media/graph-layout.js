@@ -1,46 +1,54 @@
 (function attachKivoGraphLayout(scope) {
   const GRAPH_MIN_WIDTH = 64;
-  const GRAPH_DEFAULT_LANE_WIDTH = 16;
-  const GRAPH_PADDING = 20;
+  const GRAPH_DEFAULT_LANE_WIDTH = 18;
+  const GRAPH_PADDING = 28;
 
   const clamp = (value, minimum, maximum) => Math.max(minimum, Math.min(maximum, value));
 
-  function laneValues(commit) {
-    return [commit?.lane, ...(commit?.incomingLanes || []), ...(commit?.parentLanes || [])]
-      .filter((lane) => Number.isFinite(lane))
-      .map(Number);
-  }
-
-  /**
-   * Keeps dense Git topology readable without allowing one highly divergent
-   * history window to consume the Commit column. Lanes remain in their real
-   * order; only their spacing adapts to the available graph column budget.
-   */
-  function layout(commits, options = {}) {
-    const maximumWidth = Math.max(
-      GRAPH_MIN_WIDTH,
-      Math.floor(options.maximumWidth ?? 176)
-    );
-    const preferredLaneWidth = options.laneWidth ?? GRAPH_DEFAULT_LANE_WIDTH;
+  // Only compress the part of history that needs it. A row entered by
+  // lane 0 alone is a safe boundary: its x coordinate never changes.
+  function layout(commits = [], options = {}) {
+    const maximumWidth = Math.max(GRAPH_MIN_WIDTH, Math.floor(options.maximumWidth ?? 176));
+    const preferred = options.laneWidth ?? GRAPH_DEFAULT_LANE_WIDTH;
+    const sections = [];
     let laneCount = 1;
-    for (const commit of commits || []) {
-      for (const lane of laneValues(commit)) laneCount = Math.max(laneCount, lane + 1);
+    let count = 1;
+    for (const [index, commit] of commits.entries()) {
+      const incoming = commit.incomingLanes || [];
+      const outgoing = commit.parentLanes || [];
+      const fork = commit.lane > 0 || outgoing.some(lane => lane > 0);
+      if (index && (count > 1 || fork) && !incoming.some(lane => lane > 0)) {
+        sections.push({ end: index, count });
+        count = 1;
+      }
+      for (const lane of [commit.lane, ...incoming, ...outgoing]) {
+        if (Number.isFinite(lane)) count = Math.max(count, lane + 1);
+      }
+      laneCount = Math.max(laneCount, count);
     }
-    const laneWidth = Math.min(preferredLaneWidth, (maximumWidth - GRAPH_PADDING) / laneCount);
-    const graphWidth = clamp(
-      Math.ceil(laneCount * laneWidth + GRAPH_PADDING),
-      GRAPH_MIN_WIDTH,
-      maximumWidth
-    );
-    const nodeRadius = clamp(3.6 * (laneWidth / GRAPH_DEFAULT_LANE_WIDTH), 1.2, 3.6);
-    return {
-      laneCount,
-      laneWidth,
-      graphWidth,
-      nodeRadius,
-      mergeNodeRadius: clamp(nodeRadius + .9, 1.8, 4.5),
-      compressed: laneWidth < preferredLaneWidth
+    sections.push({ end: commits.length, count });
+
+    const graphWidth = clamp(Math.ceil((laneCount - 1) * preferred + GRAPH_PADDING), GRAPH_MIN_WIDTH, maximumWidth);
+    const origin = Math.min(32, Math.round((graphWidth - Math.min(2, laneCount - 1) * preferred) / 2));
+    const available = graphWidth - origin - GRAPH_PADDING / 2;
+    const metrics = lanes => {
+      const laneWidth = Math.min(preferred, available / Math.max(1, lanes - 1));
+      return {
+        laneWidth,
+        nodeRadius: clamp(laneWidth * .38, 1.2, 4.25),
+        mergeNodeRadius: clamp(laneWidth * .39, 1.4, 4.25)
+      };
     };
+    const densest = metrics(laneCount);
+    const compressed = densest.laneWidth < preferred;
+    const rows = [];
+    if (compressed) {
+      for (const section of sections) {
+        const size = metrics(section.count);
+        while (rows.length < section.end) rows.push(size);
+      }
+    }
+    return { laneCount, graphWidth, origin, compressed, rows, ...densest };
   }
 
   /**

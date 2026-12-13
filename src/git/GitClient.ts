@@ -8,6 +8,7 @@ import { promises as fs } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { ChangelistStore } from './ChangelistStore';
 import { parsePorcelainV2 } from './statusParser';
+import { layoutCommits } from './graphLayout';
 import { GitWorkflows } from './GitWorkflows';
 import { CheckoutError, GitCommandError, WorktreeCreationError, WorktreeRemovalError, occupiedWorktreeDetails, checkoutOverwritePaths, parseWorktrees, sameWorktreePath,
   type OccupiedWorktree, type WorktreeSummary, type WorktreeCreationPlan, type WorktreeDirectoryIdentity, type WorktreeRepositoryIdentity,
@@ -218,7 +219,7 @@ export class GitClient {
     // different walks together if the first new commit is not the expected one.
     let commits = page;
     if (prefix) commits = page[0]?.hash === prefix.nextHash ? prefix.commits.concat(page) : await readPage(0);
-    const result = { key, limit: safeLimit, commits: this.layoutCommits(commits.slice(0, safeLimit)),
+    const result = { key, limit: safeLimit, commits: layoutCommits(commits.slice(0, safeLimit)),
       hasMore: commits.length > safeLimit, nextHash: commits[safeLimit]?.hash };
     this.historyCache = result;
     return result;
@@ -282,7 +283,8 @@ export class GitClient {
       matches.push(...this.parseCommitLog(await this.run(args), refs));
     }
     const displayedBranch = filters.ref ? selectedBranch?.remote ? undefined : selectedBranch : branches.find((branch) => branch.current && !branch.remote);
-    return { commits: await this.markOutgoingCommits(this.layoutCommits(matches.slice(0, safeLimit)), displayedBranch, branches), hasMore: matches.length > safeLimit };
+    const commits = layoutCommits(matches.slice(0, safeLimit), { filtered: !!(query || author || pathFilter || ageDays) });
+    return { commits: await this.markOutgoingCommits(commits, displayedBranch, branches), hasMore: matches.length > safeLimit };
   }
 
   private parseCommitLog(output: string, refs: Map<string, GitRef[]>): CommitSummary[] {
@@ -340,39 +342,6 @@ export class GitClient {
       // Repositories without tags should still render their branch graph.
     }
     return refs;
-  }
-
-  private layoutCommits(commits: CommitSummary[]): CommitSummary[] {
-    const active: string[] = [];
-    return commits.map((commit) => {
-      const activeBefore = [...active];
-      const incomingLanes = activeBefore.map((_hash, index) => index);
-      let lane = active.indexOf(commit.hash);
-      const hasIncoming = lane >= 0;
-      if (lane < 0) {
-        lane = 0;
-        active.splice(lane, 0, commit.hash);
-      }
-      active.splice(lane, 1);
-      const parentLanes: number[] = [];
-      for (const [index, parent] of commit.parents.entries()) {
-        let parentLane = active.indexOf(parent);
-        if (parentLane < 0) {
-          parentLane = Math.min(lane + index, active.length);
-          active.splice(parentLane, 0, parent);
-        }
-        parentLanes.push(parentLane);
-      }
-      const laneTransitions = [
-        ...activeBefore.flatMap((hash, from) => {
-          if (hash === commit.hash) return [];
-          const to = active.indexOf(hash);
-          return to >= 0 ? [{ from, to, kind: 'through' as const }] : [];
-        }),
-        ...parentLanes.map((to) => ({ from: lane, to, kind: 'parent' as const }))
-      ];
-      return { ...commit, lane, incomingLanes, parentLanes, hasIncoming, laneTransitions };
-    });
   }
 
   async commitDetails(hash: string): Promise<CommitDetails> {

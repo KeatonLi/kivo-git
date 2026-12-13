@@ -190,23 +190,6 @@ button:disabled { cursor: default !important; }
 .graph-virtual-spacer { height: var(--spacer-height, 0px); flex: 0 0 auto; width: 1px; pointer-events: none; }
 .graph-rows { overflow: clip; }
 .graph-row-window { overflow: hidden; }
-.graph-edge { fill: none; stroke: color-mix(in srgb, var(--accent) 56%, var(--vscode-panel-border)); stroke-width: 1.35; vector-effect: non-scaling-stroke; stroke-linecap: round; }
-.graph-edge.incoming { stroke: color-mix(in srgb, var(--lane-color, var(--accent)) 62%, var(--muted)); }
-.graph-edge.outgoing { stroke: color-mix(in srgb, var(--lane-color, var(--accent)) 78%, var(--vscode-panel-border)); }
-.graph-lane-0 { --lane-color: var(--accent); }
-.graph-lane-1 { --lane-color: var(--vscode-charts-purple, #b494ed); }
-.graph-lane-2 { --lane-color: var(--success); }
-.graph-lane-3 { --lane-color: var(--warning); }
-.graph-lane-4 { --lane-color: var(--vscode-charts-red, #dd778b); }
-.graph-lane-5 { --lane-color: var(--vscode-charts-orange, #dd905e); }
-.vscode-light .graph-lane-1 { --lane-color: var(--vscode-charts-purple, #8652be); }
-.vscode-light .graph-lane-3 { --lane-color: var(--vscode-editorWarning-foreground, #976200); }
-.vscode-light .graph-lane-4 { --lane-color: var(--vscode-charts-red, #bb4261); }
-.vscode-light .graph-lane-5 { --lane-color: var(--vscode-charts-orange, #b55919); }
-.graph-node { fill: var(--surface-base); stroke: var(--accent); stroke-width: 1.8; vector-effect: non-scaling-stroke; }
-.graph-node.graph-lane-1, .graph-node.graph-lane-2, .graph-node.graph-lane-3, .graph-node.graph-lane-4, .graph-node.graph-lane-5 { stroke: var(--lane-color); }
-.graph-node.merge { fill: var(--accent); stroke: var(--surface-base); stroke-width: 2.7; }
-.graph-node.merge.graph-lane-1, .graph-node.merge.graph-lane-2, .graph-node.merge.graph-lane-3, .graph-node.merge.graph-lane-4, .graph-node.merge.graph-lane-5 { fill: var(--lane-color); }
 .graph-commit { min-width: 0; display: flex; align-items: center; gap: 7px; container-type: inline-size; }
 .log-subject { min-width: 0; flex: 1; display: flex; align-items: center; gap: 4px; overflow: hidden; }
 .log-subject > strong { flex: 1 1 0; }
@@ -376,9 +359,6 @@ body.commit-detail-resizing .commit-detail-splitter::after { top: 50%; transform
 .parity-mode .graph-row { height: 26px; min-height: 26px; }
 .parity-mode .graph-canvas { height: 26px; }
 .parity-mode .graph-svg { height: 26px; }
-.parity-mode .graph-edge { stroke-width: 1.15; }
-.parity-mode .graph-node { stroke-width: 1.55; }
-.parity-mode .graph-node.merge { stroke-width: 2.25; }
 .parity-mode .graph-ref { border-color: transparent; background: transparent; padding-left: 2px; padding-right: 2px; }
 .parity-mode .graph-ref.local.current { background: transparent; }
 .parity-mode .commit-file { min-height: 22px; }
@@ -1284,10 +1264,6 @@ body[data-surface="history"] .content { min-width: 0; background: var(--vscode-p
 }
 .parity-mode .graph-canvas { height: var(--idea-row); }
 .parity-mode .graph-svg { height: var(--idea-row); }
-.parity-mode .graph-edge { stroke-width: 1.7; opacity: .9; }
-.parity-mode .graph-node { fill: var(--surface-base); stroke-width: 2.2; }
-.parity-mode .graph-node.merge { stroke-width: 2.6; }
-.parity-mode .graph-row.selected .graph-node { fill: var(--lane-color, var(--accent)); stroke: var(--surface-base); stroke-width: 2.4; }
 .parity-mode .log-author,
 .parity-mode .log-date { padding-left: 8px; font-size: 11px; font-variant-numeric: tabular-nums; }
 .parity-mode .log-date { text-align: left; }
@@ -1508,8 +1484,6 @@ body.vscode-high-contrast-light .file-row.selected { outline: 1px solid var(--vs
 .parity-mode .commit-panel-splitter:focus-visible::after,
 .parity-mode.commit-panel-resizing .commit-panel-splitter::after { background: var(--kivo-accent); box-shadow: none; }
 .parity-mode .graph-row:hover:not(.selected) { background: var(--idea-hover); }
-.parity-mode .graph-row.selected .graph-node,
-.parity-mode .graph-node.merge { filter: none; }
 .parity-mode .commit-file { transition: background 100ms ease, box-shadow 100ms ease; }
 .parity-mode .load-more { background: var(--vscode-input-background); transition: background 100ms ease, border-color 100ms ease; }
 .parity-mode .load-more:hover:not(:disabled),
@@ -1633,8 +1607,6 @@ body.commit-panel-resizing textarea { transition: none !important; }
 .parity-mode.vscode-light { --unpushed-color: color-mix(in srgb, var(--vscode-charts-green, #198754) 65%, var(--vscode-foreground)); }
 .parity-mode .graph-row.unpushed:hover { background: var(--idea-hover); }
 .parity-mode .graph-row.unpushed.selected { background: var(--idea-selection); }
-.parity-mode .graph-row.unpushed .graph-node { fill: var(--unpushed-color); stroke: var(--unpushed-color); }
-.parity-mode .graph-row.unpushed.selected .graph-node { stroke: var(--surface-base); }
 .unpushed-badge { display: inline-flex; align-items: center; flex: 0 0 auto; gap: 2px; padding: 0; border-radius: 3px; color: var(--unpushed-color); background: transparent; font-size: var(--kivo-caption); line-height: 13px; font-weight: 400; white-space: nowrap; }
 .unpushed-badge .codicon { font-size: 10px; }
 /* Keep everyday Commit actions visible; give less frequent actions readable names. */
@@ -1926,18 +1898,40 @@ body.commit-panel-resizing textarea { transition: none !important; }
 .parity-mode .log-history-pane .graph-commit strong { font-weight: var(--kivo-list-font-weight); font-size:var(--kivo-list-font-size); }
 .parity-mode .log-history-pane .graph-row.selected .graph-commit strong { font-weight: 500; }
 .parity-mode .log-history-pane .graph-row.selected strong { color:inherit; }
-.parity-mode .log-history-pane .graph-edge { stroke:color-mix(in srgb,var(--lane-color,var(--accent)) 78%,var(--muted)); stroke-width:1.6; opacity:.96; }
-.parity-mode .log-history-pane .graph-edge.through { opacity:.68; stroke-width:1.35; }
-.parity-mode .log-history-pane [data-history-head] .graph-edge:is(.incoming,.outgoing) { opacity:.95; }
-.parity-mode .log-history-pane [data-history-head] .graph-node { fill:var(--vscode-focusBorder,var(--accent)); stroke:var(--vscode-panel-background,var(--surface-base)); stroke-width:1.5; }
-.parity-mode .log-history-pane .graph-row:is(:hover,:focus-visible,.selected) .graph-edge:is(.incoming,.outgoing) { stroke:var(--lane-color,var(--accent)); stroke-width:2; opacity:1; }
-.parity-mode .log-history-pane .graph-node { stroke-width:1.7; }
-.parity-mode .log-history-pane .graph-node.merge { fill: var(--lane-color, var(--accent)); stroke: var(--surface-base); stroke-width:1.4; }
-.merge-ring { stroke: var(--lane-color, var(--accent)); stroke-width: 1.25; fill: var(--surface-base); }
-.parity-mode .log-history-pane .graph-compressed .graph-node { stroke-width:1.4; }
-.parity-mode .log-history-pane .graph-row.selected .graph-node { stroke-width: 1.25; }
-.parity-mode .log-history-pane .graph-node-svg .selection-halo { visibility: hidden; fill: var(--surface-base); stroke: var(--lane-color, var(--accent)); stroke-width: 1; }
-.parity-mode .log-history-pane .graph-row.selected .selection-halo { visibility: visible; }
+.parity-mode .log-history-pane .log-column-header [data-log-column=graph] { padding:0; text-align:center; }
+/* Keep the rails continuous across rows. Shape distinguishes merges without relying on color. */
+.graph-lane-0 { --lane-color: #72b5ff; }
+.graph-lane-1 { --lane-color: #bc99fa; }
+.graph-lane-2 { --lane-color: #57cfad; }
+.graph-lane-3 { --lane-color: #f3b968; }
+.graph-lane-4 { --lane-color: #ef88a6; }
+.graph-lane-5 { --lane-color: #62cfeb; }
+.vscode-light .graph-lane-0 { --lane-color: #2573c8; }
+.vscode-light .graph-lane-1 { --lane-color: #8650c9; }
+.vscode-light .graph-lane-2 { --lane-color: #08876b; }
+.vscode-light .graph-lane-3 { --lane-color: #ab650d; }
+.vscode-light .graph-lane-4 { --lane-color: #c4406d; }
+.vscode-light .graph-lane-5 { --lane-color: #077f9e; }
+.graph-canvas { --node-background: var(--vscode-panel-background, var(--surface-base)); }
+.graph-edge {
+  fill: none;
+  stroke: var(--lane-color);
+  stroke-width: 2;
+  stroke-linecap: round;
+  vector-effect: non-scaling-stroke;
+  opacity: .94;
+}
+.graph-edge.through { opacity: .82; }
+.graph-row:is(:hover,:focus-visible,.selected) .graph-edge:is(.incoming,.outgoing) { stroke-width: 2.4; opacity: 1; }
+.graph-node { fill: var(--lane-color); stroke: var(--node-background); stroke-width: 1.25; }
+.graph-node.merge { fill: var(--node-background); stroke: var(--lane-color); stroke-width: 2.25; }
+.graph-row.unpushed .graph-node { --lane-color: var(--unpushed-color); }
+.selection-halo { visibility: hidden; fill: var(--lane-color); fill-opacity: .25; }
+.graph-row:is(.selected,[data-history-head]) .selection-halo { visibility: visible; }
+.graph-tight .graph-edge { stroke-width: 1.5; }
+.graph-tight .graph-edge.through { opacity: .62; }
+.graph-tight .graph-node { stroke-width: .8; }
+.graph-tight .graph-node.merge { stroke-width: 1.5; }
 .commit-row-menu { display:grid; place-items:center; width:22px; height:22px; border-radius:4px; opacity:0; visibility:hidden; cursor:pointer; }
 .graph-row:is(:hover,:focus-visible,.selected) .commit-row-menu { visibility:visible; opacity:1; }
 .commit-row-menu:hover { background:var(--vscode-toolbar-hoverBackground,var(--idea-hover)); }
@@ -1971,7 +1965,12 @@ body.commit-panel-resizing textarea { transition: none !important; }
 .parity-mode .log-workspace :is(.log-column-header,.commit-detail-toolbar) { border-color:var(--history-divider); }
 .parity-mode:not(.log-resizing):not(.log-detail-resizing) .log-workspace :is(.log-splitter,.log-detail-splitter):not(:hover):not(:focus-visible)::after { background:var(--history-divider); }
 .parity-mode .log-history-pane .log-column-header [data-log-column=commit] { padding-inline-start:8px; font-weight: 500; color: var(--muted); }
-@media(forced-colors:active){.parity-mode .log-history-pane .graph-edge{stroke:CanvasText;opacity:1}.graph-row.selected{outline:1px solid Highlight;outline-offset:-1px}}
+@media (forced-colors: active) {
+  .graph-edge { stroke: CanvasText; opacity: 1; }
+  .graph-node { stroke: Canvas; fill: CanvasText; }
+  .graph-node.merge { fill: Canvas; stroke: CanvasText; }
+  .graph-row.selected { outline: 1px solid Highlight; outline-offset: -1px; }
+}
 
 /* Keep unresolved files visible in short sidebars. */
 .parity-mode .changes-content:has(.conflict-state) .commit-changes-tree { min-height: clamp(40px, calc(100vh - 440px), 72px); }
