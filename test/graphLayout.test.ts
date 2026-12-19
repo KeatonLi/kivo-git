@@ -42,6 +42,6 @@ describe('Kivo Graph dynamic layout', () => {
     const { layout } = await graphLayout();
     const result = layout([{ lane: 0, incomingLanes: [], parentLanes: [] }], { maximumWidth: 176 });
 
-    expect(result).toMatchObject({ laneCount: 1, laneWidth: 16, graphWidth: 64, compressed: false });
+    expect(result).toMatchObject({ laneCount: 1, laneWidth: 18, graphWidth: 64, compressed: false });
   });
 });

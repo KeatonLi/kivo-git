@@ -55,11 +55,30 @@ Changelist data is stored in the worktree's Git directory under `ideagit/changel
 - Kivo Git History lives in the bottom Panel; Graph is its first column, not a separate sidebar
 - Selected-commit details with file-level history diffs
 - Incremental history loading with branch, author, time-window, and text filters
+- **Show File History** matches a single file and follows renames detected by Git. Edit the path filter to search by partial path again.
 - A draggable branch-tree / history divider with keyboard resizing and saved per-view width
 - Keyboard-first navigation with roving focus, instant selection, and lazy detail loading
 - Current checkout pinned above the branch search, even while filtering or viewing another branch
 - Multiple commit selection with Ctrl/Cmd-click, Shift-click, Shift-arrow keys or right-button dragging
 - A remembered focus mode that expands the commit graph; Blame navigation restores the detail pane automatically
+
+### Context menu shortcuts
+
+Right-click a file, branch or commit, or focus the row and press **Shift+F10**. With its menu open, **C** copies the relative path, branch name or commit hash. In the file menu, **D** opens the diff, **H** opens file history and **B** opens blame. Move with the arrow keys, use Home or End to jump, or press Escape to return. Letter shortcuts only apply while the menu has focus.
+
+### Edit or reverse commits
+
+Use the Commit overflow menu to amend HEAD with a draft and selected whole files, or undo to the first parent while keeping the index and working files. For message-only changes, right-click HEAD in History. Undo needs a parent commit.
+
+Right-click a commit in History to reset or revert. Soft keeps staging and working files. Mixed requires an empty staging area. Hard requires clean tracked files and checks for obstructing untracked and ignored paths. Revert creates an inverse commit and asks which parent to keep for merges. Coordinate with collaborators before rewriting shared history.
+
+### File inspection and partial commits
+
+Right-click a file in the Explorer, editor or Commit view.
+
+- **File History & Diff** follows renames on HEAD in batches of 80. Open a revision, compare it with the working tree or use Compare from to compare two revisions.
+- **Blame Entire File** shows 250 lines per page. Search by author, hash, summary or code, jump to a line or click a hash to reveal it in History. Local edits are marked Local.
+- **Commit Selected Hunks** commits checked diff blocks in one modified tracked UTF-8 text file. Save edits first. If the file has staged changes, only staged hunks appear. Otherwise the review uses the working tree. Other edits stay in place. Use whole-file commits for additions, deletions, renames, mode changes and binaries.
 
 ### Inline blame
 

@@ -557,6 +557,39 @@ describe('GitClient integration', { timeout: 15_000 }, () => {
     expect((await client.searchCommits({ query: 'recent' }, 12)).commits).toHaveLength(8);
   });
 
+  it('never substitutes an ancestor for a hash that fails the other filters', async () => {
+    const root = await createRepository(), client = new GitClient(root);
+    await git(root, ['branch', 'old']);
+    await fs.appendFile(path.join(root, 'alpha.txt'), 'more\n');
+    await git(root, ['commit', '-am', 'alpha only', '--author', 'Another Author <another@example.test>']);
+    const head = await git(root, ['rev-parse', 'HEAD']);
+    for (const query of [head, head.slice(0, 9)]) {
+      expect(await client.searchCommits({ query, path: 'beta.txt' })).toEqual({ commits: [], hasMore: false });
+      expect((await client.searchCommits({ query, author: 'IdeaGit Test' })).commits).toEqual([]);
+      expect((await client.searchCommits({ query, ref: 'old' })).commits).toEqual([]);
+      expect((await client.searchCommits({ query, path: 'alpha', ref: 'main' })).commits.map(c => c.hash)).toEqual([head]);
+    }
+  });
+
+  it('follows the exact file across a rename without changing free-form path search', async () => {
+    const root = await createRepository(), client = new GitClient(root);
+    const original = await git(root, ['rev-parse', 'HEAD']);
+    const file = 'app[1].ts';
+    await git(root, ['mv', 'alpha.txt', file]);
+    await git(root, ['commit', '-m', 'rename']);
+    for (const other of [file + '.bak', 'other-' + file, 'app1.ts']) {
+      await fs.writeFile(path.join(root, other), 'unrelated\n');
+    }
+    await git(root, ['add', '.']);
+    await git(root, ['commit', '-m', 'lookalikes']);
+    const exact = { path: file, followFile: true };
+    expect((await client.searchCommits(exact, 1)).hasMore).toBe(true);
+    expect((await client.searchCommits(exact)).commits.map(c => c.subject)).toEqual(['rename', 'initial']);
+    expect((await client.searchCommits({ path: file })).commits.map(c => c.subject)).toEqual(['lookalikes', 'rename']);
+    expect((await client.searchCommits({ ...exact, query: original })).commits.map(c => c.hash)).toEqual([original]);
+    expect((await client.searchCommits({ ...exact, query: 'initial' })).commits.map(c => c.subject)).toEqual(['initial']);
+  });
+
   it('loads beyond 720 commits when older commits changed tens of thousands of files', async () => {
     const root = await createRepository();
     const args = ['fast-import', '--quiet'];

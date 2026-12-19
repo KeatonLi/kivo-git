@@ -102,5 +102,58 @@ export async function verifyStableHistorySearch(page, openHistory) {
   assert.deepEqual(await page.evaluate(reading), before, 'A failed refresh must keep the previous results.');
   await page.locator('[data-action="retry-history-search"]').click();
   await page.waitForFunction(() => window.__vscodeMessages.filter(message => message.type === 'searchHistory').length === 4);
-  console.log('History search stability passed: composition, scoped refresh, late reply, reading position.');
+  // A failed filtered page must not auto-loop, skip a page, or leave the spinner stuck.
+  await page.evaluate(() => {
+    const latest = window.__vscodeMessages.filter(message => message.type === 'searchHistory').at(-1);
+    emit({ type: 'historySearchResults', requestId: latest.requestId, root: fixture.root,
+      commits: window.__searchSnapshot.commits, hasMore: true });
+  });
+  const bottom = () => list.evaluate(node => {
+    node.scrollTop = node.scrollHeight;
+    node.dispatchEvent(new Event('scroll'));
+  });
+  await bottom();
+  await page.waitForFunction(() => window.__vscodeMessages.filter(m => m.type === 'searchHistory').length === 5);
+  const pageRequest = (await page.evaluate(requests)).at(-1);
+  assert.equal(pageRequest.limit, 160);
+  const atBottom = await page.evaluate(reading);
+  await page.evaluate(requestId => {
+    emit({ type: 'snapshot', payload: { ...window.__searchSnapshot, repositoryName: 'background refresh' } });
+    emit({ type: 'historySearchError', requestId, root: fixture.root, message: 'Git temporarily unavailable' });
+  }, pageRequest.requestId);
+  assert.deepEqual(await page.evaluate(reading), atBottom, 'Keep the same visible commit after a failed filtered page.');
+  await bottom();
+  await page.waitForTimeout(80);
+  assert.equal((await page.evaluate(requests)).length, 5, 'Scrolling must not auto-retry a failed page.');
+  await page.getByRole('button', { name: 'Retry loading older commits' }).click();
+  await page.waitForFunction(() => window.__vscodeMessages.filter(m => m.type === 'searchHistory').length === 6);
+  assert.equal((await page.evaluate(requests)).at(-1).limit, 160, 'Retry exactly the failed page.');
+  await page.locator('#kivo-history-filters-trigger').click();
+  await page.locator('#kivo-history-filters-reset').click();
+  await page.evaluate(() => emit({ type: 'snapshot', payload: window.__searchSnapshot }));
+  assert.equal(await list.getAttribute('aria-busy'), 'false');
+  assert.equal(await list.evaluate(node => node.scrollTop), 0);
+
+  await openHistory('surface=history');
+  await page.evaluate(() => {
+    emit({ type: 'applyPathFilter', path: 'src/app[1].ts' });
+    emit({ type: 'snapshot', payload: fixture });
+  });
+  await page.waitForFunction(() => window.__vscodeMessages.some(m => m.type === 'searchHistory'));
+  const fileRequest = (await page.evaluate(requests)).at(-1);
+  assert.equal(fileRequest.filters.followFile, true);
+  assert.equal(fileRequest.filters.path, 'src/app[1].ts');
+  await page.evaluate(() => { window.__holdHistorySearch = true; });
+  await page.locator('#graph-path').fill('app');
+  await page.waitForFunction(() => window.__vscodeMessages.some(m => m.type === 'searchHistory' && m.filters.path === 'app'));
+  assert.equal((await page.evaluate(requests)).at(-1).filters.followFile, false, 'Typing a path returns to partial matches.');
+  await page.evaluate(() => {
+    const old = window.__vscodeMessages.filter(m => m.type === 'searchHistory').at(-1);
+    emit({ type: 'applyBranchFilter', branch: fixture.branch });
+    emit({ type: 'snapshot', payload: fixture });
+    emit({ type: 'historySearchResults', root: fixture.root, requestId: old.requestId, commits: [], hasMore: false });
+  });
+  assert.equal(await list.getAttribute('aria-busy'), 'false', 'Opening branch history cancels a pending file search.');
+  assert.ok(await list.locator('[data-commit]').count() > 0);
+  console.log('History search passed: composition, scoped refresh, paging retries, exact file history and navigation.');
 }

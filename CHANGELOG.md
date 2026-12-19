@@ -1,5 +1,37 @@
 # Changelog
 
+## Unreleased
+
+- Choose Open in This Window or Open in New Window for a branch checked out in another worktree. The menu shows its location and can copy the verified path.
+- Show progress, timeouts and stale worktree errors. Recheck the branch and directory before opening, and ignore repeat clicks while the request is pending.
+- Prefer the folder opened in a single-folder window when Git detects several repositories. Keep an explicit repository selection.
+
+- Show the local date and time to the minute in every History row. Hover over the time or open commit details to see seconds.
+
+- Make History easier to trace with solid commit dots, open merge rings and rounded branch connections. Keep unrelated lines in place and tighten spacing only where many branches overlap.
+
+- Fix History getting stuck on the same commits while the count grows. Virtual rows now reserve their full scroll space under the VS Code Webview content policy. The first new row briefly highlights when it replaces the loading button.
+
+- Keep the resizable Changes, Message and Recent Commits panes. Preserve the five latest commits independently of History filters.
+- Prefetch older commits as you approach the bottom of History, resume after Git operations, and keep the current row in view. Use the footer to retry if loading fails.
+
+## 0.10.0 - 2026-12-13
+
+- Align toolbar and menu icons with VS Code. Place incoming and outgoing counts beside their arrows, wrap status hints when needed and keep the full counts in tooltips.
+- Group file, branch and commit actions. Open a context menu with Shift+F10 and use the displayed letter shortcuts. C copies a relative path, branch name or commit hash depending on the menu.
+- Improve light, dark and high-contrast selection states, graph lane spacing and merge markers.
+
+- Review individual hunks of a tracked text file and commit a subset while preserving other staged and working changes.
+- Browse revision paths across renames, open historical files and compare two revisions. Inspect full-file blame with search, line navigation and links to History.
+
+- Amend the current commit message or include selected whole files from Commit. Undo moves HEAD to its first parent and keeps staged and working changes.
+- Review Soft, Mixed and Hard reset from History. Hard reset requires clean tracked files. Revert creates an inverse commit and supports mainline selection for merges.
+
+- Keep hash searches on the requested commit when you add an author or path filter. Show File History follows renames and excludes similarly named files.
+- Keep your reading position when loading older search results fails. Retry the same page on demand. Opening a branch history dismisses pending file searches.
+- Drag the branch divider from either edge and reverse immediately at the width limit. Escape restores your previous width.
+- Distinguish browsing a branch from switching to it. See blocking files, review the current checkout and retry a blocked switch. Repeated clicks open a single review, and Kivo rechecks the branch tips and file statuses before stashing or switching.
+
 ## 0.8.0 - 2026-12-08
 
 - Compare any two commits in History without checking out either one. Swap sides, open native file diffs, and return to the same selection and scroll position.

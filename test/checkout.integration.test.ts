@@ -22,6 +22,37 @@ async function repository() {
 afterEach(async () => { await Promise.all(roots.splice(0).map(root => fs.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }))); });
 
 describe('checkout and linked worktree recovery', { timeout: 15000 }, () => {
+  it('can stash and switch with an unchanged review and no history reads', async () => {
+    const { root, client } = await repository();
+    await git(root, 'branch', 'target');
+    await fs.writeFile(path.join(root, 'file.txt'), 'my draft\n');
+    const snapshot = vi.spyOn(client, 'snapshot');
+    const review = await client.checkCheckout('target', false);
+    await client.stashAndCheckout('target', false, review);
+    expect(snapshot).not.toHaveBeenCalled();
+    expect(await git(root, 'branch', '--show-current')).toBe('target');
+    expect(await git(root, 'show', 'stash@{0}:file.txt')).toBe('my draft');
+  });
+
+  it.each(['source', 'target', 'files'] as const)('rechecks %s before saving any changes for a switch', async change => {
+    const { root, client } = await repository();
+    await git(root, 'branch', 'target');
+    await fs.writeFile(path.join(root, 'file.txt'), 'keep my edits\n');
+    const review = await client.checkCheckout('target', false);
+    expect(review.changeCount).toBe(1);
+    if (change === 'source') await git(root, 'switch', '-c', 'other');
+    if (change === 'target') {
+      const oid = await git(root, 'commit-tree', 'HEAD^{tree}', '-p', 'HEAD', '-m', 'moved');
+      await git(root, 'branch', '-f', 'target', oid);
+    }
+    if (change === 'files') await fs.writeFile(path.join(root, 'extra.txt'), 'untracked\n');
+    await expect(client.stashAndCheckout('target', false, review)).rejects.toMatchObject({ code: 'checkout-stale' });
+    await expect(client.checkout('target', false, review)).rejects.toMatchObject({ code: 'checkout-stale' });
+    expect(await git(root, 'stash', 'list')).toBe('');
+    expect(await git(root, 'branch', '--show-current')).toBe(change === 'source' ? 'other' : 'main');
+    expect(await fs.readFile(path.join(root, 'file.txt'), 'utf8')).toBe('keep my edits\n');
+  });
+
   it.each(['local', 'stash', 'remote', 'new', 'detached'] as const)(
     'preserves an ignored file that the %s switch would overwrite', async mode => {
       const { root, client } = await repository();

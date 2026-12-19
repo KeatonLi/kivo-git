@@ -1,3 +1,5 @@
+import { openFilePanel, type FileMode } from './FilePanel';
+import type { HistoryRequest, ResetMode } from './git/HistoryActions';
 import * as vscode from 'vscode';
 import path from 'node:path';
 import { promises as fs } from 'node:fs';
@@ -14,8 +16,10 @@ import { WorktreeReviewController, type WorktreeReviewMessage } from './Worktree
 import { isMessageAllowedOnSurface, KivoViewTypes, type KivoSurface, surfaceForViewType } from './viewLayout';
 
 type WebviewMessage = WorktreeReviewMessage
+  | { type: 'inspectFile'; root: string; path: string; mode: FileMode; draft?: string }
+  | ({ type: 'historyAction' } & HistoryRequest)
   | { type: 'operationRecovery'; root: string; id: number; action: RecoveryAction | 'dismiss' }
-  | { type: 'openWorktree'; root: string; branch: string }
+  | { type: 'openWorktree'; root: string; branch: string; mode?: 'new' | 'here' | 'copy'; expectedPath?: string; requestId?: number }
   | { type: 'chooseWorktree'; root: string }
   | { type: 'createWorktree'; root: string; startPoint: string }
   | { type: 'workflowRequest'; root: string; requestId: number; kind: 'compare' | 'compareCommits' | 'stashes' | 'stashDetails' | 'cherryPick'; branch?: string; remote?: boolean; hash?: string; hashes?: string[] }
@@ -31,7 +35,7 @@ type WebviewMessage = WorktreeReviewMessage
   | { type: 'openFolder' | 'cloneRepository' | 'initializeRepository' }
   | { type: 'loadMoreCommits'; root: string; ref: string; requestId: number }
   | { type: 'setHistoryRef'; branch: string }
-  | { type: 'searchHistory'; requestId: number; filters: { query?: string; author?: string; age?: string; path?: string; ref?: string }; limit: number }
+  | { type: 'searchHistory'; requestId: number; filters: { query?: string; author?: string; age?: string; path?: string; followFile?: boolean; ref?: string }; limit: number }
   | { type: 'pull'; root: string; branch: string; strategy: PullStrategy }
   | { type: 'respondPushReview'; id: number; root: string; choice: 'push' | 'cancel' | 'fetch' }
   | { type: 'pushReviewPage'; id: number; root: string; offset: number }
@@ -110,6 +114,8 @@ export class IdeaGitViewProvider implements vscode.WebviewViewProvider, vscode.T
   private readonly operationFailures = new Map<string, OperationFailure>();
   private operationOutput?: vscode.OutputChannel;
   private operationRunning = false;
+  private openingWorktree?: symbol;
+  private checkoutReview?: { root: string; branch: string };
   private readonly pushReview = new PushReviewSession();
   private readonly worktreeReview: WorktreeReviewController;
   private readonly workflowSessions = new Map<KivoSurface, { root: string; id: number; files: WorkflowFile[]; cherryPick?: CherryPickPreview }>();
@@ -334,6 +340,31 @@ export class IdeaGitViewProvider implements vscode.WebviewViewProvider, vscode.T
     }
   }
 
+  async inspectFile(mode: FileMode, uri?: vscode.Uri) {
+    try {
+      const file = await this.workspaceRelativePath(uri);
+      this.openInspection(await this.getClient(), file, mode);
+    } catch (e) {
+      void vscode.window.showErrorMessage(this.errorText(e));
+    }
+  }
+
+  private openInspection(client: GitClient, file: string, mode: FileMode, draft = '') {
+    const root = client.workspaceRoot;
+    const check = (saved: boolean) => {
+      if (this.selectedWorkspace()?.uri.fsPath !== root) throw new Error('Repository changed. Reopen the file review.');
+      if (saved) this.requireSavedCommitFiles(root, [file]);
+    };
+    check(false);
+    const uri = this.workspaceFileUri(file);
+    openFilePanel(this.context.extensionUri, client, file, uri, mode, draft, {
+      check,
+      revision: (name, query) => this.revisionUri(name, query),
+      show: hash => this.showCommitInHistory(hash, uri),
+      commit: run => this.operation('branch', 'Committing hunks…', run, 'Selected hunks committed locally')
+    });
+  }
+
   private async workspaceRelativePath(uri?: vscode.Uri): Promise<string> {
     await this.discoverRepositories();
     const resource = uri ?? vscode.window.activeTextEditor?.document.uri;
@@ -508,8 +539,13 @@ export class IdeaGitViewProvider implements vscode.WebviewViewProvider, vscode.T
   }
 
   private selectedWorkspace(): vscode.WorkspaceFolder | undefined {
-    return this.availableRepositories().find((folder) => folder.uri.fsPath === this.selectedWorkspaceRoot)
-      || this.availableRepositories()[0];
+    const repositories = this.availableRepositories();
+    const chosen = repositories.find(folder => folder.uri.fsPath === this.selectedWorkspaceRoot);
+    if (chosen || repositories.length < 2) return chosen ?? repositories[0];
+    // The Git extension can report sibling worktrees before the folder the user opened.
+    const folders = vscode.workspace.workspaceFolders;
+    const root = folders?.length === 1 ? folders[0]?.uri.fsPath : undefined;
+    return (root && repositories.find(folder => sameWorktreePath(folder.uri.fsPath, root))) || repositories[0];
   }
 
   private availableRepositories(): vscode.WorkspaceFolder[] {
@@ -529,6 +565,7 @@ export class IdeaGitViewProvider implements vscode.WebviewViewProvider, vscode.T
       if (!extension) return;
       const api = (await extension.activate()).getAPI(1);
       const update = () => {
+        const previousRoot = this.selectedWorkspace()?.uri.fsPath;
         const previous = this.repositories.map((repository) => repository.uri.fsPath).join('\0');
         const gitRepositories = api.repositories.filter((repository) => repository.rootUri.scheme === 'file');
         const roots = new Set(gitRepositories.map((repository) => repository.rootUri.fsPath));
@@ -548,9 +585,15 @@ export class IdeaGitViewProvider implements vscode.WebviewViewProvider, vscode.T
         this.repositories = gitRepositories
           .map((repository, index) => ({ uri: repository.rootUri, name: path.basename(repository.rootUri.fsPath), index }));
         if (previous === this.repositories.map((repository) => repository.uri.fsPath).join('\0')) return;
-        if (this.selectedWorkspaceRoot && !this.availableRepositories().some((repository) => repository.uri.fsPath === this.selectedWorkspaceRoot)) {
+        if (this.selectedWorkspaceRoot && !this.availableRepositories().some(folder => folder.uri.fsPath === this.selectedWorkspaceRoot)) {
           this.selectedWorkspaceRoot = undefined;
-          this.resetRepository();
+        }
+        if (previousRoot && previousRoot !== this.selectedWorkspace()?.uri.fsPath) {
+          if (this.operationRunning && roots.has(previousRoot)) this.selectedWorkspaceRoot = previousRoot;
+          else {
+            this.resetRepository();
+            void this.postToReadyViews({ type: 'repositoryLoading' });
+          }
         }
         void this.refresh(true);
         this.scheduleBadgeRefresh();
@@ -572,6 +615,8 @@ export class IdeaGitViewProvider implements vscode.WebviewViewProvider, vscode.T
   }
 
   private resetRepository(): void {
+    this.openingWorktree = undefined;
+    this.checkoutReview = undefined;
     this.historyDiffs.clear();
     this.historyDiffDetails = undefined;
     this.worktreeReview.reset();
@@ -718,6 +763,10 @@ export class IdeaGitViewProvider implements vscode.WebviewViewProvider, vscode.T
       await this.showChanges();
       return;
     }
+    if (message.type === 'openWorktree') {
+      await this.openBranchWorktree(surface, message);
+      return;
+    }
     if (message.type === 'chooseRepository') {
       await this.chooseRepository();
       return;
@@ -752,22 +801,17 @@ export class IdeaGitViewProvider implements vscode.WebviewViewProvider, vscode.T
         return;
       }
       switch (message.type) {
+        case 'inspectFile':
+          if (message.root === client.workspaceRoot && ['timeline','blame','hunks'].includes(message.mode)) {
+            this.openInspection(client, message.path, message.mode, message.draft);
+          }
+          return;
+        case 'historyAction':
+          await this.reviewHistory(client, surface, message);
+          return;
         case 'operationRecovery':
           await this.recoverOperation(client, surface, message);
           return;
-        case 'openWorktree': {
-          if (message.root !== client.workspaceRoot) return;
-          const tree = await client.getOccupiedWorktree(message.branch);
-          if (!tree || tree.status !== 'live') {
-            const error = new CheckoutError('worktree-occupied', tree ? 'This branch’s worktree cannot be opened.' : 'Worktree assignment changed. Refresh before opening it.');
-            error.occupiedWorktree = tree;
-            error.targetBranch = message.branch;
-            await this.recordOperationFailure(error, client.workspaceRoot, 'checkout', ++this.operationId);
-            return;
-          }
-          await this.openRegisteredWorktree(client, tree.path);
-          return;
-        }
         case 'chooseWorktree': {
           if (message.root !== client.workspaceRoot || this.operationRunning) return;
           const trees = await client.getWorktrees();
@@ -821,7 +865,8 @@ export class IdeaGitViewProvider implements vscode.WebviewViewProvider, vscode.T
           try {
             const result = await client.searchCommits({
               query: String(filters.query || '').slice(0, 300), author: String(filters.author || '').slice(0, 200),
-              age: String(filters.age || ''), path: String(filters.path || '').slice(0, 300), ref: String(filters.ref || '')
+              age: String(filters.age || ''), ref: String(filters.ref || ''), followFile: filters.followFile === true,
+              path: String(filters.path || '').slice(0, filters.followFile === true ? 32768 : 300)
             }, Math.max(1, Number(message.limit) || HISTORY_PAGE_SIZE));
             if (this.selectedWorkspace()?.uri.fsPath === root) await this.postToView(surface, { type: 'historySearchResults', requestId, root, ...result });
           } catch (error) {
@@ -1230,8 +1275,86 @@ export class IdeaGitViewProvider implements vscode.WebviewViewProvider, vscode.T
     }
   }
 
+  private reviewingHistory = false;
+
+  private async reviewHistory(client: GitClient, surface: KivoSurface, request: HistoryRequest): Promise<void> {
+    if (this.reviewingHistory || this.operationRunning) return;
+    const { action, root, branch, head, hash, paths = [], draft } = request;
+    const current = () => this.selectedWorkspace()?.uri.fsPath === root && client.workspaceRoot === root;
+    if (!current() || (surface === 'changes' && !['amend', 'undo'].includes(action)) ||
+        (surface === 'history' && paths.length)) throw new Error('Repository or selection changed. Review again.');
+    this.reviewingHistory = true;
+    try {
+      let mode: ResetMode | undefined;
+      if (action === 'reset') {
+        const choice = await vscode.window.showQuickPick([
+          { label: 'Soft', description: 'Keep staging and working files', mode: 'soft' as const },
+          { label: 'Mixed', description: 'Keep working files and reset staging', mode: 'mixed' as const },
+          { label: 'Hard', description: 'Replace tracked files and staging. Requires a clean checkout.', mode: 'hard' as const }
+        ], { title: 'Reset ' + branch + ' to ' + hash.slice(0, 8), ignoreFocusOut: true });
+        if (!choice || !current()) return;
+        mode = choice.mode;
+      }
+      const saved = () => {
+        if (action === 'amend') this.requireSavedCommitFiles(root, paths);
+        if ((mode === 'hard' || action === 'revert') && vscode.workspace.textDocuments.some(doc => doc.isDirty &&
+          doc.uri.scheme === 'file' && path.resolve(doc.uri.fsPath).startsWith(path.resolve(root) + path.sep))) {
+          throw new Error('Save edits in this repository before replacing working files.');
+        }
+      };
+      saved();
+      const plan = await client.history.prepare(request, mode);
+      if (!current()) return;
+      let mainline: number | undefined;
+      let message = '';
+      if (action === 'amend') {
+        const [subject, ...body] = (draft?.trim() || plan.body).split('\n');
+        const title = await vscode.window.showInputBox({ title: 'Amend last commit', value: subject,
+          prompt: 'Edit the subject. The message body is preserved. Use the Commit draft to replace the full message.',
+          ignoreFocusOut: true, validateInput: value => value.trim() ? undefined : 'Enter a subject.' });
+        if (!title || !current()) return;
+        message = [title, ...body].join('\n');
+      }
+      if (action === 'revert' && plan.parents.length > 1) {
+        const chosen = await vscode.window.showQuickPick(plan.parents.map((parent, i) => ({
+          label: 'Parent ' + (i + 1), description: parent, number: i + 1
+        })), { title: 'Keep this parent as the mainline and revert the merge relative to it' });
+        if (!chosen || !current()) return;
+        mainline = chosen.number;
+      }
+      const label = { amend: 'Amend Commit', undo: 'Undo Commit', revert: 'Revert Commit', reset: 'Reset (' + mode + ')' }[action];
+      const effect = action === 'amend' ? 'Replace HEAD. Include all edits in each listed file. Other staged files stay staged.\n\n' + message
+        : action === 'revert' ? 'Create a new inverse commit.' + (mainline ? ' Mainline parent ' + mainline + ' (' + plan.parents[mainline - 1]!.slice(0, 8) + ').' : '')
+        : mode === 'hard' ? 'Replace tracked files and staging with the target tree.'
+        : mode === 'mixed' ? 'Reset staging and keep working files.'
+        : 'Move the branch and keep staging and working files.';
+      const detail = [
+        root, branch + ' · HEAD ' + head.slice(0, 10),
+        hash.slice(0, 10) + '  ' + plan.body.split('\n')[0],
+        plan.counts.length ? 'Target ' + plan.target.slice(0, 10) + ' · ' + plan.counts[0] + ' commits leaving branch · ' + plan.counts[1] + ' joining branch' : '',
+        effect, plan.stat, plan.remotes ? 'History rewrite! HEAD exists on ' + plan.remotes + '. Coordinate before pushing.' : ''
+      ].filter(Boolean).join('\n\n');
+      const confirm = await vscode.window.showWarningMessage(label + ' on ' + branch + '?', { modal: true, detail }, label);
+      if (confirm !== label || !current()) return;
+      await this.operation('branch', label + '…', async () => {
+        if (!current()) throw new Error('Repository changed. Review again.');
+        saved();
+        await client.history.execute(plan, message, mainline);
+      }, label + ' completed locally', false, surface);
+    } finally { this.reviewingHistory = false; }
+  }
+
   private async checkoutWithReview(client: GitClient, surface: KivoSurface, branch: string, remote: boolean): Promise<void> {
     const root = client.workspaceRoot;
+    if (this.checkoutReview?.root === root) {
+      if (this.checkoutReview.branch !== branch) {
+        await this.postToView(surface, { type: 'notice', phase: 'error', message: `Finish switching to ${this.checkoutReview.branch} before choosing another branch.` });
+      }
+      return;
+    }
+    const pending = { root, branch };
+    this.checkoutReview = pending;
+    const current = () => this.checkoutReview === pending && this.selectedWorkspace()?.uri.fsPath === root;
     const annotate = (error: unknown, actualBranch?: string) => {
       if (error instanceof CheckoutError) {
         error.actualBranch ??= actualBranch;
@@ -1243,28 +1366,26 @@ export class IdeaGitViewProvider implements vscode.WebviewViewProvider, vscode.T
       return error;
     };
     try {
-      await client.checkCheckout(branch, remote);
-      const snapshot = await client.snapshot(5);
-      if (snapshot.operation) throw new CheckoutError('operation-in-progress', 'Finish the current Git operation or conflicts before switching branches.');
+      const review = await client.checkCheckout(branch, remote);
+      if (!current()) return;
       let stashFirst = false;
-      if (snapshot.changes.length) {
+      if (review.changeCount) {
         const choice = await vscode.window.showQuickPick([
-          { label: 'Stash and Switch', description: `Save ${snapshot.changes.length} changed files, including untracked files; keep ignored files` },
+          { label: 'Stash and Switch', description: `Save ${review.changeCount} changed files, including untracked files; keep ignored files` },
           { label: 'Switch with Changes', description: 'Carry changes over; Git refuses if they would be overwritten' }
         ], { title: `Switch to ${branch}`, placeHolder: 'Keep your current work before switching branches', ignoreFocusOut: true });
-        if (this.selectedWorkspace()?.uri.fsPath !== root) return;
+        if (!current()) return;
         if (!choice) {
           await this.postToView(surface, { type: 'notice', phase: 'success', message: 'Switch canceled. Git did not change branches.' });
           return;
         }
         stashFirst = choice.label === 'Stash and Switch';
       }
-      if (this.selectedWorkspace()?.uri.fsPath !== root) return;
       const previous = this.operationFailures.get(root);
       const ok = await this.operation('checkout', `Switching to ${branch}…`, async () => {
         try {
-          if (stashFirst) await client.stashAndCheckout(branch, remote);
-          else await client.checkout(branch, remote);
+          if (stashFirst) await client.stashAndCheckout(branch, remote, review);
+          else await client.checkout(branch, remote, review);
         } catch (error) {
           throw annotate(error);
         }
@@ -1276,6 +1397,8 @@ export class IdeaGitViewProvider implements vscode.WebviewViewProvider, vscode.T
     } catch (error) {
       const actual = await client.getBranches().then(branches => branches.find(item => item.current)?.name).catch(() => undefined);
       await this.recordOperationFailure(annotate(error, actual), root, 'checkout', ++this.operationId);
+    } finally {
+      if (this.checkoutReview === pending) this.checkoutReview = undefined;
     }
   }
 
@@ -1776,14 +1899,78 @@ export class IdeaGitViewProvider implements vscode.WebviewViewProvider, vscode.T
     }, `Removed worktree at ${tree.path}`, false, surface);
   }
 
-  private async openRegisteredWorktree(client: GitClient, target: string): Promise<void> {
-    if (this.operationRunning || this.selectedWorkspace()?.uri.fsPath !== client.workspaceRoot) return;
-    const tree = (await client.getWorktrees()).find(tree => sameWorktreePath(tree.path, target));
-    if (!tree || tree.bare || tree.prunable !== undefined || !(await fs.stat(tree.path).catch(() => undefined))?.isDirectory()) {
-      throw new Error('This worktree is unavailable or no longer registered. Refresh and check its directory.');
+  private async openBranchWorktree(surface: KivoSurface, message: Extract<WebviewMessage, { type: 'openWorktree' }>): Promise<void> {
+    const { branch, root, requestId, mode = 'new', expectedPath } = message;
+    const reply = (error?: string) => this.postToView(surface, {
+      type: 'worktreeOpenResult', root, requestId, error
+    });
+    if (this.openingWorktree) return reply('Another worktree is opening. Wait a moment and try again.');
+    if (!branch || typeof branch !== 'string' || !['new', 'here', 'copy'].includes(mode)) {
+      return reply('Invalid worktree selection. Refresh and select a local branch.');
     }
-    if (this.selectedWorkspace()?.uri.fsPath !== client.workspaceRoot) return;
-    await vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(tree.path), true);
+    const token = Symbol();
+    this.openingWorktree = token;
+    const current = () => this.openingWorktree === token && this.selectedWorkspace()?.uri.fsPath === root;
+    let timer: NodeJS.Timeout | undefined;
+    const open = async () => {
+      const client = await this.getClient();
+      if (!current() || client.workspaceRoot !== root) throw new Error('Repository changed. Select the branch again.');
+      if (this.operationRunning) throw new Error('Git is busy. Wait for the current operation to finish and try again.');
+      // Resolve from Git. A webview path is only a stale-selection check, never the destination.
+      const tree = await client.getOccupiedWorktree(branch);
+      if (!current()) throw new Error('Repository changed. Select the branch again.');
+      if (!tree || (expectedPath !== undefined && tree.path !== expectedPath)) {
+        throw new Error('The worktree for ' + branch + ' changed. Refresh and select it again.');
+      }
+      if (tree.status !== 'live') {
+        throw new Error('Cannot open ' + branch + ' (' + tree.status + '). Check the folder in Manage Worktrees: ' + tree.path);
+      }
+      await this.openRegisteredWorktree(client, tree.path, { branch, mode, current });
+    };
+    let failure: string | undefined;
+    try {
+      await Promise.race([open(), new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('No response for ' + branch + '. Check the Window menu and Manage Worktrees before retrying.')), 12000);
+      })]);
+    } catch (error) {
+      failure = this.errorText(error);
+    } finally {
+      clearTimeout(timer);
+      if (this.openingWorktree === token) this.openingWorktree = undefined;
+    }
+    await reply(failure);
+  }
+
+  private async openRegisteredWorktree(client: GitClient, target: string,
+    request?: { branch: string; mode: 'new' | 'here' | 'copy'; current: () => boolean }): Promise<void> {
+    const check = () => {
+      if (this.operationRunning) throw new Error('Git is busy. Finish the current operation and try again.');
+      if (this.selectedWorkspace()?.uri.fsPath !== client.workspaceRoot || (request && !request.current())) {
+        throw new Error('Repository changed. Select the worktree again.');
+      }
+    };
+    check();
+    const tree = (await client.getWorktrees()).find(item => sameWorktreePath(item.path, target));
+    if (!tree || tree.bare || tree.prunable !== undefined || (request && tree.branch !== request.branch) ||
+        !(await fs.stat(tree.path).catch(() => undefined))?.isDirectory()) {
+      throw new Error('The worktree changed, is unavailable or is no longer registered. Refresh and check its directory: ' + target);
+    }
+    check();
+    if (request?.mode === 'copy') {
+      await vscode.env.clipboard.writeText(tree.path);
+      return;
+    }
+    if (request?.mode === 'here') {
+      // When the folder is already part of this window, keep the multi-root workspace intact.
+      const existing = this.availableRepositories().find(folder => sameWorktreePath(folder.uri.fsPath, tree.path));
+      if (existing && vscode.workspace.workspaceFolders?.some(folder => sameWorktreePath(folder.uri.fsPath, tree.path))) {
+        this.selectWorkspace(existing);
+        void vscode.window.showInformationMessage('Kivo Git selected ' + request.branch + ' in this workspace: ' + tree.path);
+        return;
+      }
+    }
+    const options = request?.mode === 'here' ? { forceReuseWindow: true } : true;
+    await vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(tree.path), options);
   }
 
   private async configureTrackingBranch(client: GitClient, branch?: string): Promise<void> {
@@ -1872,7 +2059,7 @@ export class IdeaGitViewProvider implements vscode.WebviewViewProvider, vscode.T
       if (kind === 'commit' || kind === 'pull' || kind === 'cherry-pick' || kind === 'conflict') this.repositoryEmitter.fire();
       if (kind === 'fetch' || kind === 'pull' || kind === 'push') await this.setSyncState('idle', Date.now());
       if (kind === 'commit' && typeof result !== 'string') {
-        await this.postToReadyViews({ ...event, phase: 'unverified', message: 'Git finished the commit command, but the new HEAD could not be verified. Check Recent Commits before retrying.' });
+        await this.postToReadyViews({ ...event, phase: 'unverified', message: 'Git finished the commit command, but the new HEAD could not be verified. Check History before retrying.' });
         return false;
       }
       await this.postToReadyViews({ ...event, phase: 'success', message: success, clearsCommit, commitOid: typeof result === 'string' ? result : undefined });
@@ -2118,13 +2305,6 @@ export class IdeaGitViewProvider implements vscode.WebviewViewProvider, vscode.T
         <title>${IdeaGitViewProvider.productName}</title>
       </head>
       <body class="parity-mode" data-surface="${surface}" data-locale="${locale}">
-        <svg class="kivo-icon-sprite" aria-hidden="true" focusable="false">
-          <symbol id="kivo-graph" viewBox="0 0 24 24"><path d="M6.5 4.5v15m0-7.5h1.8c2.8 0 4.7-1.9 4.7-4.6V6.2l2.2-1.7"/><circle cx="6.5" cy="4.5" r="2"/><circle cx="6.5" cy="19.5" r="2"/><circle cx="17" cy="4.5" r="2"/></symbol>
-          <symbol id="kivo-changes" viewBox="0 0 24 24"><path d="M5 7.5h14M5 12h14M5 16.5h9"/><path d="M4 4.5h16v15H4z"/></symbol>
-          <symbol id="kivo-sync" viewBox="0 0 24 24"><path d="M19 8a7.5 7.5 0 0 0-13.2-1.8L4 8.5M5 16a7.5 7.5 0 0 0 13.2 1.8l1.8-2.3"/><path d="M4 4.5v4h4M20 19.5v-4h-4"/></symbol>
-          <symbol id="kivo-recovery" viewBox="0 0 24 24"><path d="M4 6.5h16v13H4zM7 6.5V4h10v2.5M7 11h10M7 15h6"/></symbol>
-          <symbol id="kivo-conflict" viewBox="0 0 24 24"><path d="m12 4 8 15H4z"/><path d="M12 9v4m0 3h.01"/></symbol>
-        </svg>
         <main id="app"></main>
         <div id="toast-region"></div>
         <script nonce="${nonce}" src="${graphLayoutUri}"></script>

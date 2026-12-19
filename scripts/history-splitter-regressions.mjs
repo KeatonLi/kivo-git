@@ -7,6 +7,31 @@ export async function verifyHistorySplitters(page, openHistory) {
   const metadata = page.locator('.commit-metadata');
   const close = (got, want, message) => assert.ok(Math.abs(got - want) <= .6, `${message}: expected ${want}, got ${got}`);
 
+  const branchGrip = page.locator('[data-log-splitter]');
+  const branchSize = async () => (await page.locator('.log-branch-pane').boundingBox()).width;
+  for (const width of [1504, 1000, 760]) {
+    await page.setViewportSize({ width, height: 600 });
+    await openHistory('surface=history');
+    const before = await branchSize();
+    const grip = await branchGrip.boundingBox();
+    const x = grip.x + 1, y = grip.y + grip.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + 1, y);
+    close(await branchSize(), before + 1, 'Branch splitter follows the first pixel from its edge');
+    await page.mouse.move(x + 600, y);
+    const limit = await branchSize();
+    await page.mouse.move(x + 599, y);
+    close(await branchSize(), limit - 1, 'Branch splitter reverses immediately at its CSS limit');
+    await page.keyboard.press('Escape');
+    await page.mouse.up();
+    close(await branchSize(), before, 'Cancel restores the original branch width');
+    await branchGrip.press('End');
+    close(await branchSize(), Number(await branchGrip.getAttribute('aria-valuemax')), 'Keyboard and visual branch limits agree');
+    await branchGrip.press('ArrowLeft');
+    close(await branchSize(), limit - 12, 'The keyboard can move away from the visible limit');
+  }
+
   for (const { width, height, axis } of [
     { width: 1504, height: 575, axis: 'x' },
     { width: 1000, height: 575, axis: 'x' },

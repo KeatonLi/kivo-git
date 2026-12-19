@@ -18,7 +18,7 @@ export function surfaceForViewType(viewType: string): KivoSurface | undefined {
 }
 
 const sharedMessages = new Set([
-  'ready',
+  'ready', 'historyAction',
   'operationRecovery', 'openWorktree', 'chooseWorktree', 'worktreeReviewOpen',
   'workflowRequest', 'closeWorkflow', 'openWorkflowDiff',
   'stashCreate', 'stashApply', 'stashDrop',
@@ -47,7 +47,7 @@ const messagesBySurface: Record<KivoSurface, ReadonlySet<string>> = {
     'moveFileToChangelist',
     'moveSelectedFilesToChangelist',
     'rollbackFiles',
-    'showFileHistory',
+    'inspectFile', 'showFileHistory',
     'showBranchHistory',
     'revealInExplorer',
     'captureCommitReview',

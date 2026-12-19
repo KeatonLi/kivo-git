@@ -19,7 +19,7 @@ beforeEach(() => vi.clearAllMocks());
 afterEach(async () => { await Promise.all(roots.splice(0).map(root => fs.rm(root, { recursive: true, force: true }))); });
 function harness(visible = true) {
   const root = '/repo/main', post = vi.fn().mockResolvedValue(undefined), viewPost = vi.fn().mockResolvedValue(true);
-  const client = { workspaceRoot: root, getWorktrees: vi.fn().mockResolvedValue([]), checkCheckout: vi.fn(),
+  const client = { workspaceRoot: root, getWorktrees: vi.fn().mockResolvedValue([]), checkCheckout: vi.fn().mockResolvedValue({ changeCount: 0, signature: 'review' }),
     getBranches: vi.fn().mockResolvedValue([{ name: 'main', current: true }]) };
   const provider = Object.assign(Object.create(IdeaGitViewProvider.prototype), {
     operationId: 0, operationRunning: false, operationFailures: new Map(),
@@ -70,14 +70,14 @@ describe('operation failure visibility and recovery', () => {
   });
   it('does not start a checkout if repository selection changed during preflight', async () => {
     const { provider, client } = harness();
-    client.checkCheckout.mockResolvedValue(undefined);
-    Object.assign(client, { snapshot: vi.fn(async () => {
+    client.checkCheckout.mockImplementation(async () => {
       provider.selectedWorkspace = () => ({ uri: { fsPath: '/repo/new' } });
-      return { changes: [] };
-    }) });
+      return { changeCount: 1, signature: 'old' };
+    });
     provider.operation = vi.fn();
     await provider.checkoutWithReview(client, 'history', 'feature', false);
     expect(provider.operation).not.toHaveBeenCalled();
+    expect(vscode.window.showQuickPick).not.toHaveBeenCalled();
   });
   it('rejects a checkout posted by an old repository before inspecting or writing the new one', async () => {
     const { provider, client } = harness(); provider.refresh = vi.fn().mockResolvedValue(undefined);
@@ -101,7 +101,7 @@ describe('operation failure visibility and recovery', () => {
     const error = new CheckoutError('changes-blocked', 'Switch blocked');
     error.actualBranch = 'main'; error.blockingPaths = ['local.config'];
     const checkout = vi.fn().mockRejectedValueOnce(error).mockResolvedValue(undefined);
-    Object.assign(client, { snapshot: vi.fn().mockResolvedValue({ changes: [] }), checkout });
+    Object.assign(client, { checkout });
     await provider.handle('history', { type: 'checkout', root, branch: 'origin/topic', remote: true });
     const failure = provider.operationFailures.get(root);
     expect(failure).toMatchObject({ targetBranch: 'origin/topic', actualBranch: 'main', checkoutBlockers: { count: 1, preview: ['local.config'] } });
@@ -110,15 +110,39 @@ describe('operation failure visibility and recovery', () => {
     await provider.recoverOperation(client, 'history', { root, id: failure.id, action: 'retryCheckout' });
     expect(checkout).toHaveBeenCalledTimes(1);
     await provider.recoverOperation(client, 'history', { root, id: failure.id, action: 'retryCheckout' });
-    expect(checkout.mock.calls).toEqual([['origin/topic', true], ['origin/topic', true]]);
+    expect(checkout).toHaveBeenCalledTimes(2);
+    expect(checkout).toHaveBeenLastCalledWith('origin/topic', true, { changeCount: 0, signature: 'review' });
     expect(provider.operationFailures.has(root)).toBe(false);
     expect(post).toHaveBeenCalledWith({ type: 'operationFailure', root, id: failure.id, failure: null });
+  });
+
+  it('coalesces duplicate clicks across panels and releases the pending switch after confirmation', async () => {
+    const { provider, root, client } = harness();
+    const review = { changeCount: 2, signature: 'dirty' };
+    const stashAndCheckout = vi.fn();
+    Object.assign(client, { stashAndCheckout });
+    client.checkCheckout.mockResolvedValue(review);
+    let accept!: () => void;
+    vi.mocked(vscode.window.showQuickPick).mockImplementationOnce(() =>
+      new Promise(resolve => { accept = () => resolve({ label: 'Stash and Switch' }); }));
+    const request = { type: 'checkout', root, branch: 'feature', remote: false };
+    const first = provider.handle('history', request);
+    await vi.waitFor(() => expect(vscode.window.showQuickPick).toHaveBeenCalledOnce());
+    await provider.handle('changes', request);
+    await provider.handle('changes', { ...request, branch: 'other' });
+    expect(client.checkCheckout).toHaveBeenCalledOnce();
+    expect(provider.postToView).toHaveBeenCalledWith('changes', expect.objectContaining({ message: expect.stringContaining('feature') }));
+    accept();
+    await first;
+    expect(stashAndCheckout).toHaveBeenCalledExactlyOnceWith('feature', false, review);
+    expect(provider.checkoutReview).toBeUndefined();
   });
 
   it('explains a canceled dirty-worktree review without performing a checkout', async () => {
     const { provider, root, client } = harness();
     const checkout = vi.fn();
-    Object.assign(client, { snapshot: vi.fn().mockResolvedValue({ changes: ['file.txt'] }), checkout });
+    client.checkCheckout.mockResolvedValue({ changeCount: 1, signature: 'dirty' });
+    Object.assign(client, { checkout });
     vi.mocked(vscode.window.showQuickPick).mockResolvedValue(undefined);
     await provider.handle('history', { type: 'checkout', root, branch: 'feature', remote: false });
     expect(checkout).not.toHaveBeenCalled();
@@ -185,6 +209,39 @@ describe('operation failure visibility and recovery', () => {
     Object.assign(client, { getOccupiedWorktree: vi.fn().mockResolvedValue({ path: '/repo/new-place', status: 'live' }) });
     await expect(provider.recoverOperation(client, 'history', { root, id: 8, action: 'reviewWorktree' })).rejects.toThrow('changed');
     expect(provider.worktreeReview.open).toHaveBeenCalledOnce();
+  });
+  it('opens the verified checkout here or in another window and can copy the path independently', async () => {
+    const { provider, client, root } = harness();
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'kivo canvas '));
+    roots.push(dir);
+    const branch = 'feature/canvas';
+    Object.assign(client, { getOccupiedWorktree: vi.fn().mockResolvedValue({ path: dir, status: 'live' }) });
+    client.getWorktrees.mockResolvedValue([{ path: dir, branch }]);
+    const message = { type: 'openWorktree', root, branch, expectedPath: dir, requestId: 8 };
+    await provider.handle('history', { ...message, mode: 'here' });
+    expect(vscode.commands.executeCommand).toHaveBeenCalledWith('vscode.openFolder', { fsPath: dir }, { forceReuseWindow: true });
+    expect(provider.postToView).toHaveBeenCalledWith('history', { type: 'worktreeOpenResult', root, requestId: 8, error: undefined });
+    await provider.handle('changes', { ...message, mode: 'new' });
+    expect(vscode.commands.executeCommand).toHaveBeenLastCalledWith('vscode.openFolder', { fsPath: dir }, true);
+    await provider.handle('history', { ...message, mode: 'copy' });
+    expect(vscode.env.clipboard.writeText).toHaveBeenCalledWith(dir);
+    expect(vscode.commands.executeCommand).toHaveBeenCalledTimes(2);
+    expect(client.checkCheckout).not.toHaveBeenCalled();
+  });
+  it('reports stale or busy worktree requests and never opens a reassigned directory', async () => {
+    const { provider, client, root } = harness();
+    const branch = 'feature/canvas';
+    const message = { type: 'openWorktree', mode: 'here', branch, root, expectedPath: '/linked', requestId: 9 };
+    Object.assign(client, { getOccupiedWorktree: vi.fn().mockResolvedValue({ path: '/linked', status: 'live' }) });
+    client.getWorktrees.mockResolvedValue([{ path: '/linked', branch: 'other' }]);
+    await provider.handle('history', message);
+    expect(provider.postToView).toHaveBeenLastCalledWith('history', expect.objectContaining({ requestId: 9, error: expect.stringMatching(/changed/) }));
+    await provider.handle('history', { ...message, root: '/stale' });
+    expect(provider.postToView).toHaveBeenLastCalledWith('history', expect.objectContaining({ error: expect.stringMatching(/Repository changed/) }));
+    provider.operationRunning = true;
+    await provider.handle('history', message);
+    expect(provider.postToView).toHaveBeenLastCalledWith('history', expect.objectContaining({ error: expect.stringMatching(/busy/) }));
+    expect(vscode.commands.executeCommand).not.toHaveBeenCalled();
   });
   it('revalidates registered worktrees before opening a new window', async () => {
     const { provider, client } = harness(); const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'kivo-open-worktree-')); roots.push(dir);

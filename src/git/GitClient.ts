@@ -1,3 +1,5 @@
+import { FileTools } from './FileTools';
+import { HistoryActions } from './HistoryActions';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import path from 'node:path';
@@ -6,6 +8,7 @@ import { promises as fs } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { ChangelistStore } from './ChangelistStore';
 import { parsePorcelainV2 } from './statusParser';
+import { layoutCommits } from './graphLayout';
 import { GitWorkflows } from './GitWorkflows';
 import { CheckoutError, GitCommandError, WorktreeCreationError, WorktreeRemovalError, occupiedWorktreeDetails, checkoutOverwritePaths, parseWorktrees, sameWorktreePath,
   type OccupiedWorktree, type WorktreeSummary, type WorktreeCreationPlan, type WorktreeDirectoryIdentity, type WorktreeRepositoryIdentity,
@@ -18,13 +21,20 @@ const execFileAsync = promisify(execFile);
 const exactFetchOptions = ['--atomic', '--no-tags', '--no-prune', '--no-prune-tags', '--no-recurse-submodules',
   '--no-write-fetch-head', '--no-auto-maintenance', '--no-write-commit-graph', '--refmap='];
 
+interface CheckoutReview {
+  changeCount: number;
+  signature: string;
+}
+
 export class GitClient {
   private store?: ChangelistStore;
-  private historyCache?: { key: string; commits: CommitSummary[]; hasMore: boolean };
+  private historyCache?: { key: string; limit: number; commits: CommitSummary[]; hasMore: boolean; nextHash?: string };
   private recentCache?: { head: string; commits: CommitSummary[] };
   private outgoingCache = new Map<string, Promise<Set<string>>>();
   private pushReviewRevisions = new WeakMap<PushPreview, string>();
 
+  readonly files = new FileTools(this, (args, options, limit) => this.run(args, limit, options));
+  readonly history = new HistoryActions(this, args => this.run(args));
   readonly workflows: GitWorkflows;
   constructor(readonly workspaceRoot: string) {
     this.workflows = new GitWorkflows(workspaceRoot, (args, options) => this.run(args, undefined, options));
@@ -154,7 +164,7 @@ export class GitClient {
     if (!head) return [];
     if (this.recentCache?.head === head) return this.recentCache.commits;
     const output = await this.run(['log', head, '--topo-order', '-n', '5', '--date=iso-strict', '-z', '--pretty=format:%H%x1f%h%x1f%P%x1f%an%x1f%aI%x1f%s%x1e']);
-    const commits = this.layoutCommits(this.parseCommitLog(output, new Map()));
+    const commits = layoutCommits(this.parseCommitLog(output, new Map()));
     this.recentCache = { head, commits };
     return commits;
   }
@@ -202,25 +212,37 @@ export class GitClient {
       this.run(['for-each-ref', '--format=%(refname)%09%(objectname)%09%(*objectname)']),
       this.run(['rev-parse', '--verify', 'HEAD']).catch(() => '')
     ]);
-    const key = `${safeLimit}\0${currentBranch || ''}\0${exactRef || ''}\0${head}\0${refState}`;
-    if (this.historyCache?.key === key) return this.historyCache;
+    const key = `${currentBranch || ''}\0${exactRef || ''}\0${head}\0${refState}`;
+    const cached = this.historyCache?.key === key ? this.historyCache : undefined;
+    if (cached?.limit === safeLimit) return cached;
     if (!head.trim() && !refState.trim()) {
-      const empty = { key, commits: [], hasMore: false };
+      const empty = { key, limit: safeLimit, commits: [], hasMore: false };
       this.historyCache = empty;
       return empty;
     }
     const refs = await this.getRefs(currentBranch);
-    const output = await this.run(['log', ...(exactRef ? [exactRef] : head.trim() ? ['--exclude=refs/stash', '--all', 'HEAD'] : ['--exclude=refs/stash', '--all']), '--topo-order', '-n', String(safeLimit + 1), '--date=iso-strict', '-z', '--pretty=format:%H%x1f%h%x1f%P%x1f%an%x1f%aI%x1f%s%x1e']);
-    // Keep History pages metadata-only. A single bulk change can otherwise
-    // exhaust Git's output buffer; Commit details reads file names on demand.
-    const commits = this.parseCommitLog(output, refs);
-    const result = { key, commits: this.layoutCommits(commits.slice(0, safeLimit)), hasMore: commits.length > safeLimit };
+    const scope = exactRef ? [exactRef] : ['--exclude=refs/stash', '--all', ...(head.trim() ? ['HEAD'] : [])];
+    const readPage = async (offset: number) => {
+      // Request just the missing metadata plus one lookahead commit. File lists
+      // stay on demand so large changes cannot exhaust the log output buffer.
+      const output = await this.run(['log', ...scope, '--topo-order', ...(offset ? [`--skip=${offset}`] : []),
+        '-n', String(safeLimit - offset + 1), '--date=iso-strict', '-z', '--pretty=format:%H%x1f%h%x1f%P%x1f%an%x1f%aI%x1f%s%x1e']);
+      return this.parseCommitLog(output, refs);
+    };
+    const prefix = cached?.nextHash && cached.limit < safeLimit ? cached : undefined;
+    const page = await readPage(prefix?.limit ?? 0);
+    // Refs can move between the fingerprint and git log. Never splice two
+    // different walks together if the first new commit is not the expected one.
+    let commits = page;
+    if (prefix) commits = page[0]?.hash === prefix.nextHash ? prefix.commits.concat(page) : await readPage(0);
+    const result = { key, limit: safeLimit, commits: layoutCommits(commits.slice(0, safeLimit)),
+      hasMore: commits.length > safeLimit, nextHash: commits[safeLimit]?.hash };
     this.historyCache = result;
     return result;
   }
 
   /** Search the complete ref history in Git, then page the matching results. */
-  async searchCommits(filters: { query?: string; author?: string; age?: string; path?: string; ref?: string }, limit = 80): Promise<{ commits: CommitSummary[]; hasMore: boolean }> {
+  async searchCommits(filters: { query?: string; author?: string; age?: string; path?: string; followFile?: boolean; ref?: string }, limit = 80): Promise<{ commits: CommitSummary[]; hasMore: boolean }> {
     const safeLimit = Math.max(1, Math.floor(limit));
     const branches = await this.getBranches();
     const tags = await this.getTags();
@@ -232,36 +254,53 @@ export class GitClient {
     if (filters.ref && !exactRef) return { commits: [], hasMore: false };
     const query = (filters.query || '').trim();
     const author = (filters.author || '').trim();
-    const pathFilter = (filters.path || '').trim();
+    const pathFilter = filters.followFile ? filters.path : filters.path?.trim();
     const ageDays = ({ '7d': 7, '30d': 30, '90d': 90 } as Record<string, number>)[filters.age || ''] || 0;
     const head = (await this.run(['rev-parse', '--verify', 'HEAD']).catch(() => '')).trim();
     if (!head && !branches.length && !tags.length) return { commits: [], hasMore: false };
-    const args = ['log', ...(exactRef ? [exactRef] : head ? ['--exclude=refs/stash', '--all', 'HEAD'] : ['--exclude=refs/stash', '--all']), '--topo-order', '-n', String(safeLimit + 1), '--date=iso-strict', '-z', '--pretty=format:%H%x1f%h%x1f%P%x1f%an%x1f%aI%x1f%s%x1e'];
-    if (author) args.push(`--author=${author}`);
-    if (ageDays) args.push(`--since=${new Date(Date.now() - ageDays * 86400000).toISOString()}`);
-    let hashSearch = false;
+    let hashSearch: string | undefined;
     if (/^[0-9a-f]{4,64}$/i.test(query)) {
       const resolved = (await this.run(['rev-parse', '--verify', '--quiet', `${query}^{commit}`]).catch(() => '')).trim();
       if (resolved) {
         if (exactRef && !(await this.run(['merge-base', '--is-ancestor', resolved, exactRef]).then(() => true).catch(() => false))) {
           return { commits: [], hasMore: false };
         }
-        args.splice(1, exactRef ? 1 : head ? 3 : 2, resolved);
-        args.push('-1');
-        hashSearch = true;
+        hashSearch = resolved;
       }
     }
-    if (query && !hashSearch) args.push('--regexp-ignore-case', '--fixed-strings', `--grep=${query}`);
-    if (pathFilter) {
-      // In the default pathspec mode, * also matches directory separators.
-      const escaped = pathFilter.replace(/[\\*?\[\]]/g, (character) => `\\${character}`);
-      args.push('--', `:(icase)*${escaped}*`);
-    }
-    const output = await this.run(args);
+    const scope = exactRef ? [exactRef] : ['--exclude=refs/stash', '--all', ...(head ? ['HEAD'] : [])];
+    const format = ['--date=iso-strict', '-z', '--pretty=format:%H%x1f%h%x1f%P%x1f%an%x1f%aI%x1f%s%x1e'];
+    if (author) format.push(`--author=${author}`);
+    if (ageDays) format.push(`--since=${new Date(Date.now() - ageDays * 86400000).toISOString()}`);
+    if (query && !hashSearch) format.push('--regexp-ignore-case', '--fixed-strings', `--grep=${query}`);
     const refs = await this.getRefs(branches.find((branch) => branch.current && !branch.remote)?.name);
-    const matches = this.parseCommitLog(output, refs);
+    const matches: CommitSummary[] = [];
+    if (pathFilter && filters.followFile && (query || author)) {
+      // Filtering out the rename itself with --grep/--author stops Git's --follow.
+      // Trace the file first, then filter only its commits in the original order.
+      const history = await this.run(['log', ...scope, '--topo-order', '--follow', '--format=%H', '--', `:(literal)${pathFilter}`]);
+      const ids = history.split('\n').filter(id => id && (!hashSearch || id === hashSearch));
+      for (let i = 0; i < ids.length && matches.length <= safeLimit; i += 256) {
+        const input = ids.slice(i, i + 256).join('\n') + '\n';
+        const output = await this.run(['log', '--no-walk=unsorted', '--stdin', ...format], undefined, { input });
+        matches.push(...this.parseCommitLog(output, refs));
+      }
+    } else {
+      // -n can re-enable walking even with --no-walk, returning an unrelated ancestor.
+      const revisions = hashSearch ? ['--no-walk', hashSearch] : [...scope, '--topo-order', '-n', String(safeLimit + 1)];
+      const args = ['log', ...revisions, ...format];
+      if (pathFilter && filters.followFile) {
+        args.push('--follow', '--', `:(literal)${pathFilter}`);
+      } else if (pathFilter) {
+        // In the default pathspec mode, * also matches directory separators.
+        const escaped = pathFilter.replace(/[\\*?\[\]]/g, (character) => `\\${character}`);
+        args.push('--', `:(icase)*${escaped}*`);
+      }
+      matches.push(...this.parseCommitLog(await this.run(args), refs));
+    }
     const displayedBranch = filters.ref ? selectedBranch?.remote ? undefined : selectedBranch : branches.find((branch) => branch.current && !branch.remote);
-    return { commits: await this.markOutgoingCommits(this.layoutCommits(matches.slice(0, safeLimit)), displayedBranch, branches), hasMore: matches.length > safeLimit };
+    const commits = layoutCommits(matches.slice(0, safeLimit), { filtered: !!(query || author || pathFilter || ageDays) });
+    return { commits: await this.markOutgoingCommits(commits, displayedBranch, branches), hasMore: matches.length > safeLimit };
   }
 
   private parseCommitLog(output: string, refs: Map<string, GitRef[]>): CommitSummary[] {
@@ -319,39 +358,6 @@ export class GitClient {
       // Repositories without tags should still render their branch graph.
     }
     return refs;
-  }
-
-  private layoutCommits(commits: CommitSummary[]): CommitSummary[] {
-    const active: string[] = [];
-    return commits.map((commit) => {
-      const activeBefore = [...active];
-      const incomingLanes = activeBefore.map((_hash, index) => index);
-      let lane = active.indexOf(commit.hash);
-      const hasIncoming = lane >= 0;
-      if (lane < 0) {
-        lane = 0;
-        active.splice(lane, 0, commit.hash);
-      }
-      active.splice(lane, 1);
-      const parentLanes: number[] = [];
-      for (const [index, parent] of commit.parents.entries()) {
-        let parentLane = active.indexOf(parent);
-        if (parentLane < 0) {
-          parentLane = Math.min(lane + index, active.length);
-          active.splice(parentLane, 0, parent);
-        }
-        parentLanes.push(parentLane);
-      }
-      const laneTransitions = [
-        ...activeBefore.flatMap((hash, from) => {
-          if (hash === commit.hash) return [];
-          const to = active.indexOf(hash);
-          return to >= 0 ? [{ from, to, kind: 'through' as const }] : [];
-        }),
-        ...parentLanes.map((to) => ({ from: lane, to, kind: 'parent' as const }))
-      ];
-      return { ...commit, lane, incomingLanes, parentLanes, hasIncoming, laneTransitions };
-    });
   }
 
   async commitDetails(hash: string): Promise<CommitDetails> {
@@ -480,7 +486,7 @@ export class GitClient {
     return this.reviewedContentFingerprint(commitPaths);
   }
 
-  async commit(message: string, paths: string[], expected?: { branch: string; head?: string; review?: string; beforeWrite?: () => void }): Promise<string | undefined> {
+  async commit(message: string, paths: string[], expected?: { branch: string; head?: string; review?: string; amend?: boolean; beforeWrite?: () => void }): Promise<string | undefined> {
     if (typeof message !== 'string') throw new Error('Invalid commit message.');
     const trimmed = message.trim();
     if (!trimmed) throw new Error('Write a commit message first.');
@@ -504,7 +510,7 @@ export class GitClient {
         await this.run(['--literal-pathspecs', 'add', '--', ...untracked]);
         added = true;
       }
-      await this.run(['--literal-pathspecs', 'commit', '--only', '-m', trimmed, '--', ...commitPaths]);
+      await this.run(['--literal-pathspecs', 'commit', '--only', ...(expected?.amend ? ['--amend'] : []), '-m', trimmed, '--', ...commitPaths]);
     } catch (error) {
       // These paths were absent from the index before this operation. Remove only
       // those entries; never reset unrelated staged work or touch working files.
@@ -907,7 +913,7 @@ export class GitClient {
       `The current ${operation.kind} is unfinished. Open Changes to resolve conflicts and continue or abort it.\n${operation.files.join('\n')}`);
   }
 
-  private async checkoutPlan(branchName: string, remote: boolean): Promise<{ args: string[]; branch: string; oid: string }> {
+  private async checkoutPlan(branchName: string, remote: boolean, expected?: CheckoutReview) {
     await this.checkSwitchState();
     const branches = await this.getBranches();
     const target = branches.find(branch => branch.name === branchName && branch.remote === remote);
@@ -917,12 +923,23 @@ export class GitClient {
     if (remote && local && local.upstream !== branchName) throw new CheckoutError('tracking-conflict', `${localName} already exists and tracks a different branch. Choose its local branch explicitly.`);
     const occupied = await this.getOccupiedWorktree(localName);
     if (occupied) throw this.occupiedCheckoutError(localName, occupied, 'No changes were stashed.');
-    return { branch: localName, oid: (local || target).oid!, args: remote && !local
-      ? ['--track', '-c', localName, branchName] : [localName] };
+    const oid = (local || target).oid!;
+    const args = remote && !local ? ['--track', '-c', localName, branchName] : [localName];
+    // Checking out a branch needs no History, changelists or recent commit data.
+    // Bind the choice to the source branch/HEAD, destination and file statuses.
+    const status = await this.run(['status', '--porcelain=v2', '--branch', '--no-ahead-behind', '-z', '--untracked-files=all']);
+    const { branch, changes } = parsePorcelainV2(status);
+    const signature = createHash('sha256').update(JSON.stringify([oid, args])).update(status).digest('hex');
+    if (expected && signature !== expected.signature) {
+      const error = new CheckoutError('checkout-stale', 'The current branch, destination or file status changed. Review the switch again.');
+      error.actualBranch = branch;
+      throw error;
+    }
+    return { branch: localName, oid, args, review: { changeCount: changes.length, signature } };
   }
 
-  async checkCheckout(branchName: string, remote: boolean): Promise<void> {
-    await this.checkoutPlan(branchName, remote);
+  async checkCheckout(branchName: string, remote: boolean): Promise<CheckoutReview> {
+    return (await this.checkoutPlan(branchName, remote)).review;
   }
 
   private occupiedCheckoutError(branch: string, occupied: OccupiedWorktree, detail: string): CheckoutError {
@@ -975,13 +992,13 @@ Files ignored by Git may not appear in Changes. Back up any such local files bef
     throw error;
   }
 
-  async checkout(branchName: string, remote: boolean): Promise<void> {
-    const plan = await this.checkoutPlan(branchName, remote);
+  async checkout(branchName: string, remote: boolean, expected?: CheckoutReview): Promise<void> {
+    const plan = await this.checkoutPlan(branchName, remote, expected);
     await this.switchAndVerify(plan.args, plan.branch, plan.oid);
   }
 
-  async stashAndCheckout(branchName: string, remote: boolean): Promise<void> {
-    const plan = await this.checkoutPlan(branchName, remote);
+  async stashAndCheckout(branchName: string, remote: boolean, expected?: CheckoutReview): Promise<void> {
+    const plan = await this.checkoutPlan(branchName, remote, expected);
     let saved: string;
     try {
       saved = await this.workflows.saveStash(`Kivo Git: before switching to ${branchName}`);
