@@ -586,6 +586,10 @@ describe('GitClient integration', { timeout: 15_000 }, () => {
     expect((await client.searchCommits(exact, 1)).hasMore).toBe(true);
     expect((await client.searchCommits(exact)).commits.map(c => c.subject)).toEqual(['rename', 'initial']);
     expect((await client.searchCommits({ path: file })).commits.map(c => c.subject)).toEqual(['lookalikes', 'rename']);
+    expect((await client.searchCommits({ path: 'APP[1].TS' })).commits.map(c => c.subject)).toEqual(['lookalikes', 'rename']);
+    expect((await client.searchCommits({ path: 'app[1].ts.bak' })).commits.map(c => c.subject)).toEqual(['lookalikes']);
+    expect((await client.searchCommits({ path: 'app?.ts' })).commits).toEqual([]);
+    expect((await client.searchCommits({ path: 'app*.ts' })).commits).toEqual([]);
     expect((await client.searchCommits({ ...exact, query: original })).commits.map(c => c.hash)).toEqual([original]);
     expect((await client.searchCommits({ ...exact, query: 'initial' })).commits.map(c => c.subject)).toEqual(['initial']);
   });

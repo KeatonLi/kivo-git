@@ -294,8 +294,11 @@ export class GitClient {
       if (pathFilter && filters.followFile) {
         args.push('--follow', '--', `:(literal)${pathFilter}`);
       } else if (pathFilter) {
-        // In the default pathspec mode, * also matches directory separators.
-        const escaped = pathFilter.replace(/[\\*?\[\]]/g, (character) => `\\${character}`);
+        // A wildcard spans directory separators in Git's default pathspec mode.
+        // Use single-character classes for literal metacharacters because Git for
+        // Windows normalizes backslash escapes as directory separators.
+        const queryPath = process.platform === 'win32' ? pathFilter.replaceAll('\\', '/') : pathFilter;
+        const escaped = queryPath.replace(/[\\*?\[\]]/g, character => character === '\\' ? '\\\\' : '[' + character + ']');
         args.push('--', `:(icase)*${escaped}*`);
       }
       matches.push(...this.parseCommitLog(await this.run(args), refs));
