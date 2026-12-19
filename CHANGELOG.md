@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Add Switch Worktree and Previous Worktree commands, branch and path search, on-demand status, and direct worktree review.
+- Single-click for History and double-click or press Alt+Enter to request checkout. For occupied branches, choose Open Existing Worktree, Checkout Anyway or Cancel in a native dialog.
+- Revalidate the source and target after confirmation. Shared checkout bypasses only the other-worktree check and retains Git file protection.
+- Bound background worktree checks and show when the current branch is shared with another directory.
+
 - Choose Open in This Window or Open in New Window for a branch checked out in another worktree. The menu shows its location and can copy the verified path.
 - Show progress, timeouts and stale worktree errors. Recheck the branch and directory before opening, and ignore repeat clicks while the request is pending.
 - Prefer the folder opened in a single-folder window when Git detects several repositories. Keep an explicit repository selection.

@@ -76,6 +76,8 @@ export async function verifyHistoryGap(page, openSurface) {
     assert.ok(dense.mounted < 80, 'Large histories must still use bounded virtualization.');
     assert.ok(dense.blank <= 1, `A large jump must recover within the scroll handler: ${JSON.stringify(dense)}`);
 
+    // Earlier jumps may already have prefetched a page. Only count new requests.
+    const beforeFetch = await page.evaluate(() => window.__vscodeMessages.filter(m => m.type === 'loadMoreCommits').length);
     await page.evaluate(() => {
       emit({ type: 'operation', root: fixture.root, id: 1, kind: 'fetch', phase: 'loading', message: 'Fetching…' });
       const list = document.querySelector('[data-graph-list]');
@@ -85,13 +87,13 @@ export async function verifyHistoryGap(page, openSurface) {
     const more = page.locator('#kivo-history-page-more');
     await more.waitFor();
     assert.equal(await more.getAttribute('aria-disabled'), 'true');
-    assert.equal(await page.evaluate(() => window.__vscodeMessages.filter(m => m.type === 'loadMoreCommits').length), 0);
+    assert.equal(await page.evaluate(() => window.__vscodeMessages.filter(m => m.type === 'loadMoreCommits').length), beforeFetch, 'Do not page while a Git write is pending.');
 
     await page.evaluate(() => emit({ type: 'operation', root: fixture.root, id: 1, kind: 'fetch', phase: 'success', message: 'Fetch complete' }));
-    assert.equal(await more.getAttribute('aria-disabled'), 'false');
+    // Paging resumes automatically after Fetch. Keyboard input must coalesce with it.
     await more.press('Enter');
     await more.press('Enter');
-    assert.equal(await page.evaluate(() => window.__vscodeMessages.filter(m => m.type === 'loadMoreCommits').length), 1, 'Keyboard paging works after a Git operation, without duplicate requests.');
+    assert.equal(await page.evaluate(() => window.__vscodeMessages.filter(m => m.type === 'loadMoreCommits').length), beforeFetch + 1, 'Keyboard paging works after a Git operation, without duplicate requests.');
     await load(800, false);
     await page.locator('#kivo-history-page-end').getByText('End of history').waitFor();
     assert.equal(await page.locator('#kivo-history-page-end').evaluate(node => node === document.activeElement), true, 'Do not drop focus on the last page.');

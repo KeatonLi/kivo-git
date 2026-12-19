@@ -441,3 +441,18 @@ export async function compareWorktreeReviewTarget(root: string, inventory: Workt
   await checkScope(root, inventory);
   return { ahead, behind };
 }
+
+/** Confirm that this exact registration still owns its path before navigating to it. */
+export async function verifySwitchTarget(root: string, inventory: WorktreeReviewInventory, entry: WorktreeReviewEntry): Promise<void> {
+  const scope = await checkScope(root, inventory);
+  const known = matchingEntry(await readEntries(scope), entry);
+  if (known.observation.isCurrent) throw new Error('This is already the current worktree.');
+  await verifyTarget(scope, known);
+}
+
+export async function readSwitchStatus(root: string, inventory: WorktreeReviewInventory, entry: WorktreeReviewEntry): Promise<string> {
+  const changes = await readStatus(root, await checkScope(root, inventory), inventory, entry);
+  const conflicts = changes.filter(change => change.kind === 'conflict').length;
+  if (!changes.length) return 'Clean';
+  return changes.length + ' changed' + (conflicts ? ' · ' + conflicts + ' conflicts' : '');
+}

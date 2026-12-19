@@ -1,3 +1,4 @@
+import { verifyWorktreeSwitching } from './worktree-switching-regressions.mjs';
 import { verifyPolish } from './polish-regressions.mjs';
 import { verifyAdvanced } from './advanced-regressions.mjs';
 import assert from 'node:assert/strict';
@@ -227,6 +228,7 @@ try {
   const pageErrors = [];
   page.on('pageerror', (error) => pageErrors.push(error.message));
 
+  await verifyWorktreeSwitching(page, query => openSurface(page, query));
   await verifyDiffReadingPosition(page, query => openSurface(page, query));
   await verifyExperienceRegressions(page, query => openSurface(page, query));
   await verifyHistorySelection(page, query => openSurface(page, query));
@@ -1063,7 +1065,7 @@ try {
     list.scrollTop = Math.max(0, list.scrollHeight - list.clientHeight - 40);
     list.dispatchEvent(new Event('scroll'));
   });
-  assert.equal(await page.evaluate(() => window.__vscodeMessages.filter((message) => message.type === 'loadMoreCommits').length), 0, 'Approaching the bottom should not load more history early.');
+  assert.equal(await page.evaluate(() => window.__vscodeMessages.filter((message) => message.type === 'loadMoreCommits').length), 1, 'Approaching the bottom should prefetch one page.');
   await page.locator('[data-graph-list]').evaluate((list) => { list.scrollTop = list.scrollHeight; list.dispatchEvent(new Event('scroll')); });
   assert.ok(await page.evaluate(() => window.__vscodeMessages.some((message) => message.type === 'loadMoreCommits')), 'Scrolling to older history should load the next page.');
 

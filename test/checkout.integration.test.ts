@@ -326,4 +326,53 @@ describe('worktree porcelain parsing', () => {
       { path: '/repo/gone', head: 'def', detached: true, prunable: 'gitdir missing' }, { path: '/bare', bare: true }
     ]);
   });
+  it('shares only after explicit consent and preserves edits in both directories', async () => {
+    const { root, parent, client } = await repository();
+    const other = path.join(parent, 'AI worktree');
+    await git(root, 'worktree', 'add', '-b', 'feature/canvas', other);
+    await fs.writeFile(path.join(other, 'file.txt'), 'agent draft');
+    await git(other, 'add', 'file.txt');
+    await fs.writeFile(path.join(root, 'draft.txt'), 'my draft');
+    const review = await client.checkCheckout('feature/canvas', false, true);
+    expect(review.shared?.branch).toBe('feature/canvas');
+    expect(review.changeCount).toBe(1);
+    await expect(client.checkout('feature/canvas', false, review)).rejects.toMatchObject({ code: 'worktree-occupied' });
+    await expect(client.stashAndCheckout('feature/canvas', false, review)).rejects.toMatchObject({ code: 'worktree-occupied' });
+    await client.checkoutAnyway('feature/canvas', false, review);
+    expect(await git(root, 'branch', '--show-current')).toBe('feature/canvas');
+    expect(await git(other, 'branch', '--show-current')).toBe('feature/canvas');
+    expect(await git(other, 'show', ':file.txt')).toBe('agent draft');
+    expect(await fs.readFile(path.join(root, 'draft.txt'), 'utf8')).toBe('my draft');
+    expect(await git(root, 'stash', 'list')).toBe('');
+  });
+
+  it.each(['moved','source','head','files','released'] as const)('rejects stale shared-branch consent after %s changes', async change => {
+    const { root, parent, client } = await repository();
+    const other = path.join(parent, 'agent');
+    await git(root, 'worktree', 'add', '-b', 'topic', other);
+    const review = await client.checkCheckout('topic', false, true);
+    if (change === 'moved') await git(root,'worktree','move',other,path.join(parent,'moved'));
+    if (change === 'source') await git(root,'switch','-c','other');
+    if (change === 'head') await git(other,'commit','--allow-empty','-m','agent advanced');
+    if (change === 'files') await fs.writeFile(path.join(root,'new.txt'), 'new');
+    if (change === 'released') await git(other, 'switch', '--detach');
+    await expect(client.checkoutAnyway('topic', false, review)).rejects.toMatchObject({ code: 'checkout-stale' });
+    expect(await git(root, 'branch', '--show-current')).toBe(change === 'source' ? 'other' : 'main');
+  });
+
+  it.each(['tracked','ignored','untracked'] as const)('Checkout Anyway never overwrites %s changes', async kind => {
+    const { root, parent, client } = await repository();
+    const other = path.join(parent, 'agent');
+    const file = kind === 'tracked' ? 'file.txt' : 'new.txt';
+    await git(root, 'worktree', 'add', '-b', 'topic', other);
+    await fs.writeFile(path.join(other,file),'changed');
+    await git(other,'add',file);
+    await git(other,'commit','-m','advanced');
+    if (kind === 'ignored') await fs.writeFile(path.join(root, '.git', 'info', 'exclude'), file + '\n');
+    await fs.writeFile(path.join(root,file),'keep');
+    const review = await client.checkCheckout('topic',false,true);
+    await expect(client.checkoutAnyway('topic',false,review)).rejects.toMatchObject({ code: 'changes-blocked' });
+    expect(await fs.readFile(path.join(root,file),'utf8')).toBe('keep');
+    expect(await git(root,'branch','--show-current')).toBe('main');
+  });
 });

@@ -344,7 +344,7 @@ const updatedLabel = (date) => {
 };
 
 function post(type, payload = {}) {
-  const origin = ['checkout', 'createBranch', 'checkoutRevision'].includes(type) ? { root: ui.snapshot?.root } : {};
+  const origin = ['checkout', 'createBranch', 'checkoutRevision', 'setHistoryRef'].includes(type) ? { root: ui.snapshot?.root } : {};
   vscode.postMessage({ type, ...payload, ...origin });
 }
 function serializeRepositoryState() {
@@ -393,7 +393,8 @@ function saveRepositoryState(root = ui.snapshot?.root) {
 }
 
 function persist() {
-  const root = ui.snapshot?.root || persisted.activeRoot;
+  const root = ui.snapshot?.root;
+  if (!root) return;
   saveRepositoryState(root);
   vscode.setState?.({ activeRoot: root, repositoryStates });
 }
@@ -1790,7 +1791,9 @@ function renderWorktreeReviewDetails(review) {
   const branch = escapeHtml(worktreeReviewBranch(selected));
   const flags = [selected.kind === 'removed' && worktreeText('Removed', '已移除'), selected.locked !== undefined && worktreeText('Locked', '已锁定'), selected.prunable !== undefined && worktreeText('Prunable', '可清理'), selected.bare && worktreeText('Bare', '裸仓库')].filter(Boolean);
   const knownChanges = details?.changes && !details.statusError;
-  return `<div class="worktree-review-selection"><h3>${icon('git-branch')}${branch}</h3><code>${escapeHtml(selected.path)}</code>${selected.head ? `<small>HEAD <code>${escapeHtml(selected.head)}</code></small>` : ''}${flags.length ? `<small>${flags.join(' · ')}</small>` : ''}</div>
+  const canOpen = selected.branch && !selected.isCurrent && selected.kind !== 'removed' && selected.prunable === undefined && !selected.bare;
+  const open = canOpen ? `<button class="text-button" data-action="open-reviewed-worktree" ${ui.busy ? 'disabled' : ''}>${icon('folder-opened')}${worktreeText('Open Worktree', '打开工作树')}</button>` : '';
+  return `<div class="worktree-review-selection"><h3>${icon('git-branch')}${branch}${open}</h3><code>${escapeHtml(selected.path)}</code>${selected.head ? `<small>HEAD <code>${escapeHtml(selected.head)}</code></small>` : ''}${flags.length ? `<small>${flags.join(' · ')}</small>` : ''}</div>
     ${review.detailsRequest ? `<p class="worktree-review-placeholder" role="status">${worktreeText('Loading worktree details…', '正在加载工作树详情…')}</p>` : ''}
     ${review.detailsError ? `<div class="worktree-review-error" role="alert">${escapeHtml(review.detailsError)} <button class="text-button" data-action="retry-worktree-review-details">${worktreeText('Retry', '重试')}</button></div>` : ''}
     ${details ? `<div class="workflow-tabs worktree-review-tabs" role="group" aria-label="${worktreeText('Worktree details', '工作树详情')}">
@@ -2527,10 +2530,10 @@ function renderLogBranchRow(branch, depth = 0, sync = '') {
   const label = branch.leaf || branch.name;
   const blockedWorktree = branch.occupiedWorktree && branch.occupiedWorktree.status !== 'live';
   const worktreePath = branch.occupiedWorktree?.path || branch.worktreePath;
-  const badges = `${branch.current ? '<small class="log-branch-head" title="Current checkout (HEAD)">HEAD</small>' : ''}${sync}${worktreePath ? `<small class="worktree-badge" title="${escapeHtml(worktreePath)}">${blockedWorktree ? 'Worktree unavailable' : 'Worktree'}</small>` : ''}`;
-  const row = `<button class="log-branch-row ${branch.current ? 'current' : ''} ${ui.graphBranchFilter === branch.name ? 'selected' : ''}" data-px-tree-indent="${historyTreeIndent(depth)}" data-log-branch="${escapeHtml(branch.name)}" data-branch-ref="${escapeHtml(branch.name)}" data-branch-remote="${branch.remote ? 'true' : 'false'}" data-branch-kind="${kind}" aria-pressed="${ui.graphBranchFilter === branch.name}" aria-haspopup="menu" title="Show ${escapeHtml(branch.name)} history · Right-click for ${kind} actions">${icon(branch.current && ui.checkoutPending ? 'loading' : branch.remote ? 'cloud' : kind === 'tag' ? 'tag' : 'git-branch', branch.current && ui.checkoutPending ? 'codicon-modifier-spin' : '')}<span class="log-branch-copy">${renderLogBranchLabel(label)}${badges ? `<span class="log-branch-status">${badges}</span>` : ''}</span></button>`;
-  if (branch.remote || branch.current || kind === 'tag' || !branch.upstream || branch.upstreamGone) return row;
-  const title = branch.worktreePath ? `Open ${branch.name} in a new window` : `Update ${branch.name} from ${branch.upstream} (fast-forward only)`;
+  const badges = `${branch.current ? '<small class="log-branch-head" title="Current checkout (HEAD)">HEAD</small>' : ''}${sync}${worktreePath ? `<small class="worktree-badge" title="${escapeHtml(worktreePath)}">${blockedWorktree ? 'Worktree unavailable' : branch.current ? 'Shared branch' : 'Worktree'}</small>` : ''}`;
+  const row = `<button class="log-branch-row ${branch.current ? 'current' : ''} ${ui.graphBranchFilter === branch.name ? 'selected' : ''}" data-px-tree-indent="${historyTreeIndent(depth)}" data-log-branch="${escapeHtml(branch.name)}" data-branch-ref="${escapeHtml(branch.name)}" data-branch-remote="${branch.remote ? 'true' : 'false'}" data-branch-kind="${kind}" aria-pressed="${ui.graphBranchFilter === branch.name}" aria-haspopup="menu" title="Show ${escapeHtml(branch.name)} history${kind === 'branch' && !branch.current ? ' · Double-click or Alt+Enter to switch' : ''} · Right-click for ${kind} actions">${icon(branch.current && ui.checkoutPending ? 'loading' : branch.remote ? 'cloud' : kind === 'tag' ? 'tag' : 'git-branch', branch.current && ui.checkoutPending ? 'codicon-modifier-spin' : '')}<span class="log-branch-copy">${renderLogBranchLabel(label)}${badges ? `<span class="log-branch-status">${badges}</span>` : ''}</span></button>`;
+  if (branch.remote || branch.current || kind === 'tag' || (!branch.worktreePath && (!branch.upstream || branch.upstreamGone))) return row;
+  const title = branch.worktreePath ? `Open worktree · ${branch.worktreePath}` : `Update ${branch.name} from ${branch.upstream} (fast-forward only)`;
   return `<div class="log-branch-entry ${ui.graphBranchFilter === branch.name ? 'selected' : ''}">${row}<button class="log-branch-update" data-update-branch="${escapeHtml(branch.name)}" aria-label="${escapeHtml(title)}" title="${escapeHtml(title)}" ${ui.busy ? 'disabled' : ''}>${icon(branch.worktreePath ? 'folder-opened' : 'arrow-down')}</button></div>`;
 }
 
@@ -2609,6 +2612,8 @@ function renderBranchContextMenu() {
   return `<div class="context-menu branch-context-menu" data-branch-context role="menu" aria-label="Actions for ${escapeHtml(menu.ref)}">
     <div class="context-menu-title branch-context-title"><span>${icon(menu.remote ? 'cloud' : menu.kind === 'tag' ? 'tag' : 'git-branch')}</span><strong title="${escapeHtml(menu.ref)}">${escapeHtml(menu.ref)}</strong></div>
     ${target ? `<small class="worktree-menu-path" title="${escapeHtml(target)}"><bdi dir="ltr">${escapeHtml(target)}</bdi></small>
+      <button role="menuitem" data-branch-context-action="checkout" ${ui.busy ? 'disabled' : ''}>${icon('check')}<span>${worktreeText('Checkout…', '检出…')}</span></button>
+      ${worktreeAction('review', 'git-compare', 'Review Worktree', '审查工作树')}
       ${worktreeAction('new', 'multiple-windows', 'Open in New Window', '在新窗口打开')}
       ${worktreeAction('here', 'folder-opened', 'Open in This Window', '在当前窗口打开')}`
       : menu.kind === 'branch' && !menu.current ? `<button role="menuitem" data-branch-context-action="checkout" ${ui.busy ? 'disabled' : ''}>${icon('check')}<span>Checkout</span></button>` : ''}
@@ -2663,6 +2668,8 @@ function renderLogActionToolbar(s) {
   const canLocate = head && !ui.historyRefLoading && !ui.historySearchLoading && graphCommits().some(commit => commit.hash === head);
   const fetching = ui.syncPhase === 'fetching';
   return `<div class="log-action-toolbar" role="group" aria-label="History actions">
+    <button class="idea-toolbar-button" data-action="switch-worktree" title="${worktreeText('Switch Worktree…', '切换工作树…')}" aria-label="${worktreeText('Switch Worktree', '切换工作树')}" ${ui.busy ? 'disabled' : ''}>${icon('arrow-swap')}<span class="log-action-label">${worktreeText('Switch', '切换')}</span></button>
+    <button class="idea-toolbar-button" data-action="previous-worktree" title="${worktreeText('Previous Worktree', '上一个工作树')}" aria-label="${worktreeText('Previous Worktree', '上一个工作树')}" ${ui.busy ? 'disabled' : ''}>${icon('arrow-left')}</button>
     ${renderWorktreeReviewTrigger(s)}
     <button class="idea-toolbar-button" data-action="choose-worktree" aria-label="${worktreeText('Manage Worktrees', '管理工作树')}" title="${worktreeText('Manage Worktrees', '管理工作树')}" ${ui.busy ? 'disabled' : ''}>${icon('folder-opened')}<span class="log-action-label">${worktreeText('Manage', '管理')}</span></button>
     <span class="idea-toolbar-divider" aria-hidden="true"></span>
@@ -2748,7 +2755,7 @@ function renderLogFilterBar(s, commits) {
     return `<button type="button" id="kivo-active-history-filter-${key}" data-history-filter="${key}" aria-label="${escapeHtml(remove)}" title="${escapeHtml(remove)}"><span>${label}: ${escapeHtml(value)}</span>${icon('close')}</button>`;
   }).join('')}</div>` : '';
   const viewedBranch = ref && s.branches.find(branch => branch.name === ref && !branch.current);
-  const switchLabel = viewedBranch?.worktreePath ? text('Open in New Window', '在新窗口打开') : text('Switch to branch', '切换到此分支');
+  const switchLabel = viewedBranch?.worktreePath ? text('Switch to branch…', '切换到此分支…') : text('Switch to branch', '切换到此分支');
   const viewedAction = viewedBranch ? `<div class="history-viewed-branch"><span title="${escapeHtml(viewing)}">${text('Viewing history:', '正在查看历史：')} <strong>${escapeHtml(viewing)}</strong></span><button type="button" id="kivo-switch-viewed-branch" data-switch-viewed-branch class="text-button" aria-label="${escapeHtml(`${switchLabel}: ${viewing}`)}" ${ui.busy ? 'disabled' : ''}>${switchLabel}</button></div>` : '';
   return `<div class="log-filter-bar" lang="${zh ? 'zh' : 'en'}">${scope}<div class="graph-toolbar-head">
     <label class="graph-search log-search" title="${text('Search commits by text or hash', '按文本或哈希搜索提交')}">${icon('search')}<input id="graph-search" aria-label="${text('Search by text or hash', '按文本或哈希搜索')}" placeholder="${text('Search commits', '搜索提交或哈希')}" value="${escapeHtml(ui.graphQuery)}"></label>
@@ -3193,7 +3200,27 @@ function clearWorktreeRequest() {
   pendingWorktree = undefined;
 }
 
-function requestWorktree(branch, mode = 'new') {
+function requestCheckout(branch) {
+  if (!branch || !ui.snapshot || ui.busy || pendingWorktree) return;
+  if (branch.current) {
+    toast(worktreeText('Already on ', '当前已在 ') + branch.name);
+    return;
+  }
+  persist();
+  const local = branch.remote ? ui.snapshot.branches.find(item => !item.remote &&
+    item.name === branch.name.slice(branch.name.indexOf('/') + 1) && item.upstream === branch.name) : branch;
+  const expectedPath = local?.occupiedWorktree?.path || local?.worktreePath;
+  post('checkout', { branch: branch.name, remote: !!branch.remote, ...(expectedPath ? { expectedPath } : {}) });
+}
+
+function switchLogBranch(row) {
+  if (row.dataset.branchKind !== 'branch') return;
+  const branch = ui.snapshot?.branches.find(item => item.name === row.dataset.logBranch &&
+    !!item.remote === (row.dataset.branchRemote === 'true'));
+  requestCheckout(branch);
+}
+
+function requestWorktree(branch, mode = 'smart') {
   if (!ui.snapshot || !branch?.worktreePath) return;
   if (pendingWorktree) {
     const name = pendingWorktree.branch;
@@ -3203,13 +3230,15 @@ function requestWorktree(branch, mode = 'new') {
   const requestId = ++worktreeRequestId;
   const root = ui.snapshot.root;
   const name = branch.name;
-  const action = mode === 'copy' ? worktreeText('Copying path', '正在复制路径')
+  persist();
+  const action = mode === 'smart' ? worktreeText('Opening worktree', '正在打开工作树')
+    : mode === 'review' ? worktreeText('Loading review', '正在加载审查')
+    : mode === 'copy' ? worktreeText('Copying path', '正在复制路径')
     : mode === 'here' ? worktreeText('Opening in this window', '正在当前窗口打开') : worktreeText('Opening in a new window', '正在新窗口打开');
   const notice = toast(`${action} · ${name}…`, 'loading');
   const timer = setTimeout(() => {
     if (pendingWorktree?.requestId !== requestId) return;
-    clearWorktreeRequest();
-    toast(worktreeText(`No response for ${name}. Check Manage Worktrees.`, `${name} 暂无响应，请在「管理工作树」中检查目录。`), 'error');
+    receiveWorktreeResult({ root, requestId, error: worktreeText('No response. Check Manage Worktrees.', '暂无响应，请在「管理工作树」中检查目录。') });
   }, 15000);
   pendingWorktree = { root, requestId, branch: name, mode, path: branch.worktreePath, notice, timer };
   post('openWorktree', { root, requestId, branch: name, mode, expectedPath: branch.worktreePath });
@@ -3221,10 +3250,19 @@ function receiveWorktreeResult(message) {
   clearWorktreeRequest();
   if (message.root !== ui.snapshot?.root) return;
   if (message.error) {
-    toast(`${pending.branch} · ${message.error}`, 'error');
+    const notice = toast(`${pending.branch} · ${message.error}`, 'error');
+    const retry = document.createElement('button');
+    retry.className = 'text-button';
+    retry.textContent = worktreeText('Retry', '重试');
+    retry.onclick = () => {
+      if (ui.snapshot?.root === message.root) requestWorktree({ name: pending.branch, worktreePath: pending.path }, pending.mode);
+    };
+    notice.insertBefore(retry, notice.lastElementChild);
     return;
   }
-  const label = pending.mode === 'copy' ? worktreeText('Path copied', '已复制路径')
+  if (pending.mode === 'review') return;
+  const label = pending.mode === 'smart' ? worktreeText('Open requested', '已请求打开')
+    : pending.mode === 'copy' ? worktreeText('Path copied', '已复制路径')
     : pending.mode === 'here' ? worktreeText('Sent to this window', '已请求在当前窗口打开')
       : worktreeText('New window requested. Check the Window menu', '已请求在新窗口打开，可在「窗口」菜单查看');
   toast(`${label} · ${pending.branch} · ${pending.path}`);
@@ -3257,8 +3295,8 @@ function runBranchContextAction(event) {
   }
   if (action === 'checkout' && !ui.busy) {
     const branch = ui.snapshot?.branches.find(branch => branch.name === menu.ref && branch.remote === menu.remote);
-    if (branch?.worktreePath) requestWorktree(branch);
-    else post('checkout', { branch: menu.ref, remote: menu.remote });
+    if (menu.worktreePath && branch?.worktreePath !== menu.worktreePath) toast('Worktree changed. Refresh and select it again.', 'error');
+    else requestCheckout(branch);
   }
   if (action === 'merge' && !ui.busy) post('mergeBranch', { branch: menu.ref });
   if (action === 'update' && !ui.busy && !menu.remote) {
@@ -3776,7 +3814,7 @@ function renderBranchPopup(s) {
   const filtered = s.branches.filter((branch) => branch.name.toLowerCase().includes(query));
   const local = filtered.filter((branch) => !branch.remote).sort((a, b) => Number(b.current) - Number(a.current));
   const remote = filtered.filter((branch) => branch.remote);
-  const rows = (items) => items.map((branch) => `<button class="branch-row ${branch.current ? 'current' : ''}" data-checkout="${escapeHtml(branch.name)}" data-remote="${branch.remote}" title="${branch.worktreePath ? `Open worktree: ${escapeHtml(branch.worktreePath)}` : escapeHtml(branch.name)}" ${ui.busy ? 'disabled' : ''}>
+  const rows = (items) => items.map((branch) => `<button class="branch-row ${branch.current ? 'current' : ''}" data-checkout="${escapeHtml(branch.name)}" data-remote="${branch.remote}" title="${branch.worktreePath ? `Checkout options · ${escapeHtml(branch.worktreePath)}` : escapeHtml(branch.name)}" ${ui.busy ? 'disabled' : ''}>
       ${icon(branch.current ? 'check' : branch.remote ? 'cloud' : 'git-branch')}<span class="branch-row-name">${escapeHtml(branch.name)}</span>${branch.worktreePath ? '<small class="worktree-badge">Worktree ↗</small>' : ''}${branch.tracking ? `<small>${escapeHtml(branch.tracking)}</small>` : ''}
     </button>`).join('');
   const popupGroup = (key, label, items) => {
@@ -4105,16 +4143,21 @@ function bind() {
     if (ui.busy) return;
     const branch = ui.snapshot?.branches.find(item => item.name === ui.graphBranchFilter && !item.current);
     if (!branch) return;
-    if (branch.worktreePath) requestWorktree(branch);
-    else post('checkout', { branch: branch.name, remote: branch.remote });
+    requestCheckout(branch);
   });
   once('[data-log-branch]', 'click', (event) => {
-    setHistoryRef(event.currentTarget.dataset.logBranch || '');
+    if (event.detail < 2) setHistoryRef(event.currentTarget.dataset.logBranch || '');
   });
+  once('[data-log-branch]', 'dblclick', event => switchLogBranch(event.currentTarget));
   once('[data-update-branch]', 'click', (event) => {
     updateBranchFromHistory(event.currentTarget.dataset.updateBranch);
   });
   once('[data-log-branch]', 'keydown', (event) => {
+    if (event.key === 'Enter' && event.altKey) {
+      event.preventDefault();
+      if (!event.repeat) switchLogBranch(event.currentTarget);
+      return;
+    }
     if (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) return;
     const bounds = event.currentTarget.getBoundingClientRect();
     openBranchContextMenu({
@@ -4328,8 +4371,7 @@ function bind() {
     ui.branchOpen = false;
     ui.branchQuery = '';
     const branch = ui.snapshot.branches.find(branch => branch.name === button.dataset.checkout && branch.remote === (button.dataset.remote === 'true'));
-    if (branch?.worktreePath) requestWorktree(branch);
-    else post('checkout', { branch: button.dataset.checkout, remote: button.dataset.remote === 'true' });
+    requestCheckout(branch);
     render();
   });
   once('[draggable="true"]', 'dragstart', (event) => {
@@ -4427,6 +4469,18 @@ function bind() {
 }
 
 function handleAction(action, origin) {
+  if (action === 'switch-worktree' || action === 'previous-worktree') {
+    if (!ui.busy && ui.snapshot) {
+      persist();
+      post('switchWorktree', { root: ui.snapshot.root, previous: action === 'previous-worktree' });
+    }
+    return;
+  }
+  if (action === 'open-reviewed-worktree') {
+    const entry = ui.worktreeReview?.selected;
+    if (entry?.branch && !ui.busy) requestWorktree({ name: entry.branch, worktreePath: entry.path });
+    return;
+  }
   if (action === 'open-worktree-review') { if (ui.snapshot) post('worktreeReviewOpen', { root: ui.snapshot.root }); return; }
   if (action === 'close-worktree-review') { closeWorktreeReview(); return; }
   if (action === 'refresh-worktree-review') { requestWorktreeReviewList(); return; }
@@ -5211,6 +5265,14 @@ window.addEventListener('message', (event) => {
       if (!message.payload.commitsHasMore || message.payload.commits.length > (previousCommitCount || 0)) ui.historyPageError = undefined;
     }
     ui.historyRefLoading = false;
+    if (surface === 'history' && previousRoot !== nextRoot && typeof message.payload.historyRef === 'string') {
+      const ref = ui.graphBranchFilter;
+      if (ref && ![...ui.snapshot.branches, ...(ui.snapshot.tags || [])].some(item => item.name === ref)) ui.graphBranchFilter = '';
+      if (ui.graphBranchFilter !== message.payload.historyRef) {
+        ui.historyRefLoading = true;
+        post('setHistoryRef', { branch: ui.graphBranchFilter });
+      }
+    }
     if (surface === 'history' && historySearchActive()) {
       const key = historySearchKey();
       if (ui.historySearchRequest?.key !== key) {
@@ -5637,5 +5699,5 @@ window.addEventListener('resize', () => {
 });
 window.addEventListener('beforeunload', persist);
 
-post('ready', { historyRef: surface === 'history' ? ui.graphBranchFilter : undefined });
+post('ready', { root: persisted.activeRoot, historyRef: surface === 'history' ? ui.graphBranchFilter : undefined });
 render();

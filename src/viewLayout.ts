@@ -19,7 +19,7 @@ export function surfaceForViewType(viewType: string): KivoSurface | undefined {
 
 const sharedMessages = new Set([
   'ready', 'historyAction',
-  'operationRecovery', 'openWorktree', 'chooseWorktree', 'worktreeReviewOpen',
+  'operationRecovery', 'openWorktree', 'switchWorktree', 'chooseWorktree', 'worktreeReviewOpen',
   'workflowRequest', 'closeWorkflow', 'openWorkflowDiff',
   'stashCreate', 'stashApply', 'stashDrop',
   'openConflict', 'resolveConflict', 'continueOperation', 'abortOperation', 'skipOperation',

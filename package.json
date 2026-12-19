@@ -2,7 +2,7 @@
   "name": "kivo-git",
   "displayName": "Kivo Git",
   "description": "An IDEA-style Git workflow for VS Code: commit changes on the left, inspect history in the bottom Panel.",
-  "version": "0.10.1-rc.5",
+  "version": "0.11.0-rc.1",
   "publisher": "KeatonLi",
   "license": "MIT",
   "repository": {
@@ -90,7 +90,29 @@
         }
       ]
     },
+    "keybindings": [
+      {
+        "command": "ideaGit.switchWorktree",
+        "key": "ctrl+k ctrl+alt+w",
+        "mac": "cmd+k cmd+alt+w",
+        "when": "workspaceFolderCount > 0"
+      },
+      {
+        "command": "ideaGit.previousWorktree",
+        "key": "ctrl+k ctrl+alt+p",
+        "mac": "cmd+k cmd+alt+p",
+        "when": "workspaceFolderCount > 0"
+      }
+    ],
     "commands": [
+      {
+        "command": "ideaGit.switchWorktree",
+        "title": "Kivo Git: Switch Worktree…"
+      },
+      {
+        "command": "ideaGit.previousWorktree",
+        "title": "Kivo Git: Previous Worktree"
+      },
       {
         "command": "ideaGit.showSupportDiagnostics",
         "title": "Kivo Git: Review Diagnostic Summary"
@@ -237,6 +259,13 @@
     "configuration": {
       "title": "Kivo Git",
       "properties": {
+        "ideaGit.worktreeOpenMode": {
+          "type": "string",
+          "enum": ["currentWindow", "newWindow"],
+          "default": "currentWindow",
+          "scope": "window",
+          "description": "Where to open an existing worktree. Choose a new window to keep terminals running. Saved and multi-root workspaces default to a new window."
+        },
         "ideaGit.autoRefreshInterval": {
           "type": "number",
           "default": 10000,
