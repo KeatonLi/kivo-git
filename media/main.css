@@ -1591,6 +1591,8 @@ body.commit-panel-resizing textarea { transition: none !important; }
   /* At very short heights the form, warnings and checklist no longer all
      fit. Keep them reachable in one scrollable pane rather than clipping. */
   .parity-mode .commit-upper:has(.commit-selection-hidden) { overflow-y: auto; }
+  /* Leave room for fractional text metrics when focus scrolls the expanded draft into view. */
+  .parity-mode .commit-upper:has(.commit-selection-hidden) #commit-message { scroll-margin-block: 6px; }
   .parity-mode .commit-upper:has(.commit-selection-hidden) .commit-changes-tree { min-height: 48px; }
 }
 .parity-mode .commit-recent-file { display: flex; width: 100%; min-width: 0; min-height: 28px; align-items: center; gap: 5px; padding: 5px 3px; border-radius: 3px; text-align: left; background: transparent; cursor: pointer; font-size: 11px; }
