@@ -20,7 +20,6 @@ export async function verifyWorktreeReview(page, openSurface) {
     fixture.ahead = 0;
     fixture.behind = 0;
     fixture.commits = fixture.commits.map(commit => ({ ...commit, unpushedTo: undefined }));
-    fixture.recentCommits = fixture.recentCommits?.map(commit => ({ ...commit, unpushedTo: undefined }));
     emit({ type: 'snapshot', payload: fixture });
   }, branch);
   await send(status(1, 1));
@@ -34,8 +33,8 @@ export async function verifyWorktreeReview(page, openSurface) {
     const branch = header.querySelector('.commit-header-branch');
     return trigger.getBoundingClientRect().bottom <= branch.getBoundingClientRect().top && label.scrollWidth <= label.clientWidth;
   }), true, 'With pending worktrees, the current branch still has a full, readable row.');
-  assert.equal(await page.locator('#commit-message').evaluate(editor => Math.round(editor.getBoundingClientRect().height)), 64, 'Fitting an empty layout must not squeeze the draft editor.');
-  assert.ok(await page.locator('.commit-changes-tree').evaluate(list => list.clientHeight < 120), 'The clean files area should not push the commit controls to the bottom of a tall sidebar.');
+  assert.ok(await page.locator('#commit-message').evaluate(editor => editor.clientHeight >= 64));
+  assert.ok(await page.locator('.commit-changes-tree').evaluate(list => list.clientHeight >= innerHeight / 3), 'The clean tree keeps its share of the sidebar.');
   if (process.env.KIVO_CAPTURE_DIR) {
     await mkdir(process.env.KIVO_CAPTURE_DIR, { recursive: true });
     await page.screenshot({ path: path.join(process.env.KIVO_CAPTURE_DIR, 'commit-worktree-context.png'), animations: 'disabled' });

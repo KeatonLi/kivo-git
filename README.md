@@ -38,8 +38,8 @@ Open **Manage** in History to inspect and open registered directories, create on
 - Real repository status powered by the native Git CLI
 - IDE-style named changelists with drag-and-drop assignment
 - Selective commits without forcing a staged/unstaged workflow
-- File change colors with detailed state on hover, plus the five latest commits with inline changed-file previews
-- Consistent Unpushed highlights in Recent commits and History, with a themed push review for destination and outgoing commits
+- A two-pane sidebar keeps the file list above the commit message, even when the working tree is clean. Drag the divider to resize or double-click to restore automatic sizing.
+- History highlights unpushed commits. Push review shows the destination and outgoing commits.
 - Expand Push review commits to inspect colored filenames and short directories, then open committed diffs while keeping the review available
 - Local and remote branch popup with checkout
 - Branch context actions to create and checkout a new branch from any local branch, remote ref, or tag
@@ -60,7 +60,7 @@ Changelist data is stored in the worktree's Git directory under `ideagit/changel
 - A dense, multi-lane Git Log with a branch/tag tree, author, Graph, commit, and date columns
 - Kivo Git History lives in the bottom Panel; Graph is its first column, not a separate sidebar
 - Selected-commit details with file-level history diffs
-- Incremental history loading with branch, author, time-window, and text filters
+- History loads older commits as you approach the bottom. If loading fails, use Retry without losing your place. Filter by branch, author, time window or text.
 - **Show File History** matches a single file and follows renames detected by Git. Edit the path filter to search by partial path again.
 - A draggable branch-tree / history divider with keyboard resizing and saved per-view width
 - Keyboard-first navigation with roving focus, instant selection, and lazy detail loading

@@ -26,7 +26,8 @@ export async function verifyHistoryGap(page, openSurface) {
       fixture.commits = window.__gapHistory.slice(0, n);
       fixture.commitsHasMore = more;
       fixture.headOid = fixture.commits[0].hash;
-      emit({ type: 'snapshot', payload: fixture });
+      // Like the VS Code message bridge, keep the previous page immutable.
+      emit({ type: 'snapshot', payload: structuredClone(fixture) });
     }, { n, more });
 
     const list = page.locator('[data-graph-list]');
@@ -56,7 +57,7 @@ export async function verifyHistoryGap(page, openSurface) {
     }, { position, dispatchScroll, refresh });
 
     await load(80);
-    assert.match(await page.locator('.log-result-count').textContent(), /80 of 80 loaded/);
+    assert.match(await page.locator('.log-result-count').textContent(), /80\+ loaded/);
     for (const [position, refresh] of [[1000, false], [1840, false], [2800, true], [1760, false]]) {
       const result = await jump(position, false, refresh);
       assert.ok(result.blank <= 1, `80 loaded commits, same-turn jump to ${position}: ${JSON.stringify(result)}`);
@@ -71,13 +72,25 @@ export async function verifyHistoryGap(page, openSurface) {
     assert.equal(secondPage.mounted, 160);
     assert.ok(secondPage.blank <= 1, `Second page is fully scrollable: ${JSON.stringify(secondPage)}`);
 
+    const requests = () => page.evaluate(() => window.__vscodeMessages.filter(m => m.type === 'loadMoreCommits').length);
+    await load(400);
+    const start = await requests();
+    await list.evaluate(node => {
+      node.scrollTop = node.scrollHeight - 2 * node.clientHeight;
+      node.dispatchEvent(new Event('scroll'));
+      node.dispatchEvent(new Event('scroll'));
+    });
+    assert.equal(await requests(), start + 1, 'Prefetch exactly once, with a full screen left on the fifth page.');
+    assert.match(await page.locator('.log-result-count').textContent(), /400\+ loaded/);
+    const offset = await list.evaluate(node => node.scrollTop);
+    await load(480);
+    assert.equal(await list.evaluate(node => node.scrollTop), offset, 'The sixth page should append in place.');
     await load(800);
     const dense = await jump(19034, true);
     assert.ok(dense.mounted < 80, 'Large histories must still use bounded virtualization.');
     assert.ok(dense.blank <= 1, `A large jump must recover within the scroll handler: ${JSON.stringify(dense)}`);
 
-    // Earlier jumps may already have prefetched a page. Only count new requests.
-    const beforeFetch = await page.evaluate(() => window.__vscodeMessages.filter(m => m.type === 'loadMoreCommits').length);
+    const beforeFetch = await requests();
     await page.evaluate(() => {
       emit({ type: 'operation', root: fixture.root, id: 1, kind: 'fetch', phase: 'loading', message: 'Fetching…' });
       const list = document.querySelector('[data-graph-list]');
@@ -87,13 +100,12 @@ export async function verifyHistoryGap(page, openSurface) {
     const more = page.locator('#kivo-history-page-more');
     await more.waitFor();
     assert.equal(await more.getAttribute('aria-disabled'), 'true');
-    assert.equal(await page.evaluate(() => window.__vscodeMessages.filter(m => m.type === 'loadMoreCommits').length), beforeFetch, 'Do not page while a Git write is pending.');
+    assert.equal(await requests(), beforeFetch);
 
     await page.evaluate(() => emit({ type: 'operation', root: fixture.root, id: 1, kind: 'fetch', phase: 'success', message: 'Fetch complete' }));
-    // Paging resumes automatically after Fetch. Keyboard input must coalesce with it.
+    assert.equal(await requests(), beforeFetch + 1, 'Resume paging when Git becomes idle without waiting for a new scroll.');
     await more.press('Enter');
-    await more.press('Enter');
-    assert.equal(await page.evaluate(() => window.__vscodeMessages.filter(m => m.type === 'loadMoreCommits').length), beforeFetch + 1, 'Keyboard paging works after a Git operation, without duplicate requests.');
+    assert.equal(await requests(), beforeFetch + 1, 'Keyboard input must not duplicate the in-flight page.');
     await load(800, false);
     await page.locator('#kivo-history-page-end').getByText('End of history').waitFor();
     assert.equal(await page.locator('#kivo-history-page-end').evaluate(node => node === document.activeElement), true, 'Do not drop focus on the last page.');
@@ -115,14 +127,78 @@ export async function verifyHistoryGap(page, openSurface) {
     await page.evaluate(request => emit({ type: 'historyPageError', root: request.root, ref: request.ref,
       requestId: request.requestId, message: 'Git could not read the next page' }), request);
     await page.getByText('Could not load older commits', { exact: true }).waitFor();
-    assert.match(await page.locator('.log-result-count').textContent(), /720 of 720 loaded/);
+    assert.match(await page.locator('.log-result-count').textContent(), /720\+ loaded/);
     await page.getByRole('button', { name: 'Retry loading older commits' }).click();
     await page.waitForFunction(id => window.__vscodeMessages.some(m => m.type === 'loadMoreCommits' && m.requestId > id), request.requestId);
     await load(800, false);
     await page.getByText('End of history', { exact: true }).waitFor();
     assert.equal(await list.getAttribute('aria-setsize'), '800');
     assert.equal(await page.getByText('Could not load older commits', { exact: true }).count(), 0);
-    console.log('History gaps passed: immediate 80/160 and virtual jumps, refresh, and keyboard paging after busy Git.');
+    // The counter and End of history can be correct while the DOM has only
+    // one scrollable window. Check actual visible hashes, not just aria-setsize.
+    await jump(0, true);
+    await page.evaluate(() => {
+      window.__gapHistory = window.__gapHistory.slice(0, 713);
+      window.__gapHistory.at(-1).parents = [];
+    });
+    await load(400, false);
+    const visibleEnd = () => list.evaluate(node => {
+      const box = node.getBoundingClientRect();
+      const rows = [...node.querySelectorAll('[data-commit]')].filter(row => {
+        const bounds = row.getBoundingClientRect();
+        return bounds.bottom > box.top && bounds.top < box.bottom;
+      });
+      return {
+        last: parseInt(rows.at(-1)?.dataset.commit, 16),
+        first: rows[0]?.dataset.commit,
+        height: node.scrollHeight,
+        mounted: node.querySelectorAll('[data-commit]').length
+      };
+    });
+    const bottom = async n => {
+      await jump(1e6, true);
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      const view = await visibleEnd();
+      assert.equal(view.last, n, `The last visible commit must really be #${n}`);
+      assert.ok(view.mounted < 80, 'Keep virtual rendering bounded.');
+      return view;
+    };
+    const previous = await bottom(400);
+    // Enable the button after the scroll has settled to exercise a real click.
+    await load(400);
+    const beforeClick = await requests();
+    await more.click();
+    assert.equal(await requests(), beforeClick + 1);
+    await more.locator('.codicon-loading').waitFor();
+    await load(480);
+    const appended = await visibleEnd();
+    assert.equal(appended.first, previous.first);
+    assert.equal(appended.last, 401, 'The next commit replaces the footer in place.');
+    assert.ok(appended.height >= previous.height + 80 * 44 - 1, 'The new rows must extend the scroll range.');
+    const highlighted = n => list.evaluate((node, n) =>
+      node.querySelector(`[aria-posinset="${n}"]`)?.getAnimations().some(animation =>
+        !(animation instanceof CSSTransition) && animation.effect.getKeyframes().some(frame => frame.backgroundColor)), n);
+    assert.equal(await highlighted(401), true, 'Reveal the boundary when a page arrives.');
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    try {
+      for (const n of [480, 560, 640]) {
+        const end = await bottom(n);
+        const next = Math.min(n + 80, 713);
+        assert.equal(await list.getAttribute('aria-busy'), 'true');
+        await load(next, next < 713);
+        const view = await visibleEnd();
+        assert.equal(view.first, end.first);
+        assert.equal(view.last, n + 1);
+        assert.equal(await highlighted(n + 1), false, 'Reduced motion keeps the new row without a pulse.');
+      }
+      await bottom(713);
+      assert.equal(await list.getAttribute('aria-setsize'), '713');
+      assert.equal(await requests(), beforeClick + 4);
+      await page.getByText('End of history', { exact: true }).waitFor();
+    } finally {
+      await page.emulateMedia({ reducedMotion: 'no-preference' });
+    }
+    console.log('History gaps passed: virtual jumps, append feedback, and visible commits through 713 under Webview CSP.');
   } finally {
     await page.setViewportSize(viewport);
   }

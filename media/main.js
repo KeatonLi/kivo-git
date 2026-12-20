@@ -25,8 +25,6 @@ const COMMIT_PANEL_MIN_HEIGHT = 0;
 const COMMIT_PANEL_COMPACT_HEIGHT = 48;
 const COMMIT_PANEL_MAX_HEIGHT = 320;
 const COMMIT_PANEL_DEFAULT_HEIGHT = 64;
-// Recent commits fit their contents until the user explicitly resizes the split.
-const COMMIT_ZONE_DEFAULT_PERCENT = 65;
 const BRANCH_PAGE_SIZE = 36;
 const GRAPH_MAX_WIDTH = 132;
 const GRAPH_MIN_WIDTH = 64;
@@ -44,9 +42,10 @@ const restoredDetailHeight = Number(initialRepositoryState.logDetailHeight);
 const restoredCommitMetadataHeight = Number(initialRepositoryState.commitMetadataHeight);
 const restoredCommitPanelHeight = initialRepositoryState.commitPanelLayoutVersion === 2
   ? Number(initialRepositoryState.commitMessageHeight) : NaN;
-const hasCustomCommitSplit = (state) => state.commitPanelLayoutVersion === 2 && (state.commitZoneResized === true
-  || (state.commitZoneResized === undefined && Number.isFinite(Number(state.commitZonePercent))
-    && Number(state.commitZonePercent) !== COMMIT_ZONE_DEFAULT_PERCENT));
+// The old fixed default was persisted even if the user never touched the divider.
+function autoSizeMessage(state, height) {
+  return !Number.isFinite(height) || (state.commitMessageAuto ?? height === COMMIT_PANEL_DEFAULT_HEIGHT);
+}
 
 const ui = {
   failure: undefined,
@@ -89,17 +88,8 @@ const ui = {
   commitMessageHeight: Number.isFinite(restoredCommitPanelHeight)
     ? clamp(restoredCommitPanelHeight, COMMIT_PANEL_MIN_HEIGHT, COMMIT_PANEL_MAX_HEIGHT)
     : COMMIT_PANEL_DEFAULT_HEIGHT,
-  commitZonePercent: clamp(Number(initialRepositoryState.commitZonePercent) || COMMIT_ZONE_DEFAULT_PERCENT, 50, 90),
-  commitZoneResized: hasCustomCommitSplit(initialRepositoryState),
-  recentCommitsCollapsed: initialRepositoryState.recentCommitsCollapsed === true,
+  commitMessageAuto: autoSizeMessage(initialRepositoryState, restoredCommitPanelHeight),
   changesScrollTop: Number(initialRepositoryState.changesScrollTop) || 0,
-  recentScrollTop: Number(initialRepositoryState.recentScrollTop) || 0,
-  recentSelectedHash: undefined,
-  recentDetails: undefined,
-  recentDetailsLoading: false,
-  recentDetailsError: undefined,
-  recentRequestId: 0,
-  recentDetailsCache: new Map(),
   branchGroupsExpanded: {
     local: initialRepositoryState.branchGroupsExpanded?.local !== false,
     remote: initialRepositoryState.branchGroupsExpanded?.remote !== false,
@@ -182,7 +172,6 @@ let activeLogResize;
 let activeLogDetailResize;
 let activeCommitDetailResize;
 let activeCommitPanelResize;
-let activeCommitZoneResize;
 let graphResizeObserver;
 let observedGraphList;
 let graphViewportFrame;
@@ -371,11 +360,8 @@ function serializeRepositoryState() {
     commitMetadataHeight: ui.commitMetadataHeight,
     commitMessageHeight: ui.commitMessageHeight,
     commitPanelLayoutVersion: 2,
-    commitZonePercent: ui.commitZonePercent,
-    commitZoneResized: ui.commitZoneResized,
-    recentCommitsCollapsed: ui.recentCommitsCollapsed,
+    commitMessageAuto: ui.commitMessageAuto,
     changesScrollTop: ui.changesScrollTop,
-    recentScrollTop: ui.recentScrollTop,
     branchGroupsExpanded: ui.branchGroupsExpanded,
     collapsedLogBranchFolders: [...ui.collapsedLogBranchFolders],
     graphScrollTop: ui.graphScrollTop,
@@ -440,12 +426,8 @@ function restoreRepositoryState(root, state = {}) {
   ui.commitMessageHeight = Number.isFinite(panelHeight)
     ? clamp(panelHeight, COMMIT_PANEL_MIN_HEIGHT, COMMIT_PANEL_MAX_HEIGHT)
     : COMMIT_PANEL_DEFAULT_HEIGHT;
-  ui.commitZonePercent = clamp(Number(state.commitZonePercent) || COMMIT_ZONE_DEFAULT_PERCENT, 50, 90);
-  ui.commitZoneResized = hasCustomCommitSplit(state);
-  ui.recentCommitsCollapsed = state.recentCommitsCollapsed === true;
+  ui.commitMessageAuto = autoSizeMessage(state, panelHeight);
   ui.changesScrollTop = Number(state.changesScrollTop) || 0;
-  ui.recentScrollTop = Number(state.recentScrollTop) || 0;
-  clearRecentCommitPreview(true);
   ui.branchGroupsExpanded = {
     local: state.branchGroupsExpanded?.local !== false,
     remote: state.branchGroupsExpanded?.remote !== false,
@@ -1099,7 +1081,6 @@ function patchNode(current, desired, pool) {
       current.style.setProperty('--' + attribute.name.slice('data-px-'.length), Number(attribute.value) + 'px');
     }
   }
-  if (current.hasAttribute('data-zone-percent')) current.style.flexBasis = Number(current.dataset.zonePercent) + '%';
   if (current.hasAttribute('data-glyph-family')) {
     current.style.fontFamily = current.dataset.glyphFamily;
     current.style.color = current.dataset.glyphColor || '';
@@ -1142,7 +1123,6 @@ function patchApp(html) {
   const focusedHistoryFile = !detailChanged && activeElement?.dataset.commitFile;
   const regions = [
     ['#kivo-commit-changes', '[data-path]'],
-    ['#kivo-recent-list', '[data-hash]'],
     ...(!detailChanged ? [['#kivo-log-details', ''], ['#kivo-log-details .commit-files-panel', '[data-commit-file]']] : [])
   ];
   const reading = sameRepository ? regions.map(([selector, rows]) => {
@@ -1200,9 +1180,7 @@ function patchApp(html) {
   }
   if (!sameRepository) {
     const changes = app.querySelector('#kivo-commit-changes');
-    const recent = app.querySelector('#kivo-recent-list');
     if (changes) changes.scrollTop = ui.changesScrollTop;
-    if (recent) recent.scrollTop = ui.recentScrollTop;
   }
   if (before.size && motionEnabled()) {
     for (const row of app.querySelectorAll('.file-row')) {
@@ -1237,14 +1215,6 @@ function restoreReadingAnchor(list, anchor) {
 
 function renderRepositoryLoading() {
   return `<section class="repository-loading" aria-busy="true" role="status"><span class="repository-loading-label">${icon('loading', 'codicon-modifier-spin')} Reading repository…</span><div class="skeleton-heading" aria-hidden="true"></div><div class="skeleton-list" aria-hidden="true">${Array.from({ length: 8 }, () => '<div class="skeleton-row"><span></span><i></i></div>').join('')}</div><div class="skeleton-message" aria-hidden="true"></div></section>`;
-}
-
-function recentCommitTime(date) {
-  const value = new Date(date);
-  const today = new Date();
-  return value.toDateString() === today.toDateString()
-    ? absoluteTime(date).split(' ')[1]?.slice(0, 5) || '—'
-    : absoluteTime(date).slice(5, 10);
 }
 
 function renderRepositoryEmpty() {
@@ -1309,7 +1279,7 @@ function render() {
   const switchHadFocus = worktreeFocus?.id === 'kivo-switch-viewed-branch';
   const worktreeHadFocus = worktreeFocus?.closest('#worktree-review-dialog');
   patchApp(`
-    <section class="content ${surface}-content ${surface === 'changes' && ui.commitZoneResized && !ui.recentCommitsCollapsed ? 'recent-resized' : ''} ${surface === 'changes' && ui.recentCommitsCollapsed ? 'recent-collapsed' : ''}" data-root="${escapeHtml(s.root)}" aria-busy="${ui.busy}" ${ui.commitReviewOpen || ui.pushReview || ui.workflow || ui.worktreeReview ? 'inert' : ''}>
+    <section class="content ${surface}-content" data-root="${escapeHtml(s.root)}" aria-busy="${ui.busy}" ${ui.commitReviewOpen || ui.pushReview || ui.workflow || ui.worktreeReview ? 'inert' : ''}>
       <div id="kivo-operation-failure-slot">${renderOperationFailure()}</div>
       ${surface === 'changes' ? renderChanges(s) : renderGraph(s)}
     </section>
@@ -2014,7 +1984,7 @@ function renderChanges(s) {
   const commitHint = blocker || 'Review the selected files before committing';
   const canCommit = !blocker;
   return `
-    <div class="commit-upper" id="kivo-commit-upper" ${ui.commitZoneResized && !ui.recentCommitsCollapsed ? `data-zone-percent="${ui.commitZonePercent}"` : ''}>
+    <div class="commit-upper" id="kivo-commit-upper">
       ${renderCommitRepository(s)}
       ${renderCommitToolbar(s)}
       <div class="commit-status-board" role="status" aria-atomic="true" lang="${document.body.dataset.locale === 'zh' ? 'zh' : 'en'}">${commitPushStatusRows(s)}</div>
@@ -2023,7 +1993,7 @@ function renderChanges(s) {
       ${ui.changeSearchOpen ? `<div class="commit-change-search"><input id="change-search" type="search" aria-label="Search changed files by path or status" placeholder="Path or status…" value="${escapeHtml(ui.changeQuery)}"><select id="change-filter" aria-label="Filter changed files by type or Git state"><option value="all" ${ui.changeFilter === 'all' ? 'selected' : ''}>All changes</option><option value="staged" ${ui.changeFilter === 'staged' ? 'selected' : ''}>Staged</option><option value="worktree" ${ui.changeFilter === 'worktree' ? 'selected' : ''}>Working tree</option><option value="modified" ${ui.changeFilter === 'modified' ? 'selected' : ''}>Modified</option><option value="added" ${ui.changeFilter === 'added' ? 'selected' : ''}>Added</option><option value="deleted" ${ui.changeFilter === 'deleted' ? 'selected' : ''}>Deleted</option><option value="renamed" ${ui.changeFilter === 'renamed' ? 'selected' : ''}>Renamed</option><option value="untracked" ${ui.changeFilter === 'untracked' ? 'selected' : ''}>Untracked</option><option value="conflict" ${ui.changeFilter === 'conflict' ? 'selected' : ''}>Conflicts</option></select><kbd>Esc</kbd></div>` : ''}
       <div class="lists commit-changes-tree" id="kivo-commit-changes">${lists}${!filteredTotal ? `<div class="commit-empty-list ${filtersActive ? 'is-filtered' : 'is-clean'}" role="status">${icon(filtersActive ? 'search' : 'check')}<strong>${filtersActive ? worktreeText('No matching files', '没有符合条件的文件') : worktreeText('Working tree clean', '工作区干净')}</strong>${filtersActive ? `<span>${worktreeText('Try another path or clear your filters.', '请更换路径或清除筛选。')}</span><button class="text-button" data-action="clear-change-filters">${worktreeText('Clear filters', '清除筛选')}</button>` : ''}</div>` : ''}</div>
       <div class="commit-panel-splitter" data-commit-panel-splitter role="separator" aria-label="Resize changes and commit message" aria-controls="kivo-commit-changes kivo-commit-message" aria-orientation="horizontal" aria-valuemin="${COMMIT_PANEL_MIN_HEIGHT}" aria-valuenow="${Math.round(ui.commitMessageHeight)}" tabindex="0" title="Drag to resize. Double-click to reset."></div>
-      <footer class="commit-panel ${ui.commitMessageHeight === 0 ? 'message-collapsed' : ''}" id="kivo-commit-message" data-px-commit-message-height="${Math.round(ui.commitMessageHeight)}">
+      <footer class="commit-panel ${ui.commitMessageHeight === 0 ? 'message-collapsed' : ''}" id="kivo-commit-message" ${ui.commitMessageAuto ? '' : `data-px-commit-message-height="${Math.round(ui.commitMessageHeight)}"`}>
       <div class="commit-message-heading"><button class="commit-message-label" data-action="edit-commit-message" aria-controls="commit-message" aria-expanded="${ui.commitMessageHeight > 0}" aria-label="${ui.commitMessageHeight > 0 ? 'Collapse' : 'Expand'} commit message" title="${ui.commitMessageHeight > 0 ? 'Collapse' : 'Expand'} commit message">${icon(ui.commitMessageHeight > 0 ? 'chevron-down' : 'chevron-right')}<span>Message</span><span class="commit-message-hint" ${ui.commitMessageHeight > 0 ? 'hidden' : ''}>Expand</span></button><button class="idea-toolbar-button commit-message-tool" data-action="reuse-commit-message" aria-label="Reuse a recent commit message" title="Reuse a recent commit message" ${ui.busy ? 'disabled' : ''}>${icon('history')}</button><button class="idea-toolbar-button commit-message-tool" data-action="open-settings" aria-label="Kivo Git settings" title="Kivo Git settings">${icon('gear')}</button>${!selection.selectedChanges.length ? renderSelectionStatus() : ''}</div>
       ${selection.selectedChanges.length ? renderSelectionStatus() : ''}
       <textarea id="commit-message" rows="3" placeholder="Commit Message" aria-label="Commit Message" spellcheck="true" ${ui.operationKind === 'commit' ? 'disabled' : ''}>${escapeHtml(ui.commitMessage)}</textarea>
@@ -2031,10 +2001,6 @@ function renderChanges(s) {
         <button class="primary-button ${ui.operationKind === 'commit' ? 'working' : ''}" data-action="commit" aria-haspopup="dialog" title="${escapeHtml(commitHint)} (${commandKey}+Enter)" ${!canCommit ? 'disabled' : ''}>${ui.operationKind === 'commit' ? `${icon('loading', 'codicon-modifier-spin button-spinner')}<span>Committing…</span>` : '<span>Review Commit…</span>'}</button>
       </div>
       </footer>
-    </div>
-    ${ui.recentCommitsCollapsed ? '' : `<div class="commit-zone-splitter" data-commit-zone-splitter role="separator" aria-label="Resize changes and recent commits" aria-controls="kivo-commit-upper kivo-commit-lower" aria-orientation="horizontal" aria-valuenow="${ui.commitZonePercent}" aria-valuemin="50" aria-valuemax="90" tabindex="0" title="Drag to resize. Double-click to fit recent commits to content."></div>`}
-    <div class="commit-lower ${ui.recentSelectedHash ? 'recent-preview-open' : ''}" id="kivo-commit-lower">
-      ${renderRecentCommits(s)}
     </div>
     ${renderFileContextMenu()}`;
 }
@@ -2195,75 +2161,6 @@ function renderCompactCommitFile(file) {
   const parts = directory.split('/');
   const shortDirectory = parts.length > 2 ? `…/${parts.slice(-2).join('/')}` : directory;
   return `<span class="preview-file-copy ${directory ? 'has-directory' : ''}"><span class="preview-file-name">${escapeHtml(filename)}</span>${directory ? `<span class="preview-file-directory">${escapeHtml(shortDirectory)}</span>` : ''}</span>`;
-}
-
-function clearRecentCommitPreview(clearCache = false) {
-  ui.recentRequestId++;
-  ui.recentSelectedHash = undefined;
-  ui.recentDetails = undefined;
-  ui.recentDetailsLoading = false;
-  ui.recentDetailsError = undefined;
-  if (clearCache) ui.recentDetailsCache.clear();
-}
-
-function selectRecentCommit(hash, retry = false) {
-  if (!ui.snapshot || !recentCommits(ui.snapshot).some((commit) => commit.hash === hash)) return;
-  if (ui.recentSelectedHash === hash && !retry) {
-    clearRecentCommitPreview();
-  } else {
-    clearRecentCommitPreview();
-    ui.recentSelectedHash = hash;
-    ui.recentDetails = ui.recentDetailsCache.get(hash);
-    ui.recentDetailsLoading = !ui.recentDetails;
-    if (ui.recentDetailsLoading) post('recentCommitDetails', { hash, root: ui.snapshot.root, requestId: ui.recentRequestId });
-  }
-  render();
-  if (ui.recentSelectedHash === hash) requestAnimationFrame(() => revealRecentCommit(hash));
-}
-
-function revealRecentCommit(hash) {
-  if (ui.recentSelectedHash !== hash || ui.recentCommitsCollapsed) return;
-  const list = app.querySelector('#kivo-recent-list');
-  const entry = list?.querySelector(`[data-recent-commit="${CSS.escape(hash)}"]`)?.closest('.commit-recent-entry');
-  if (!entry || !list.clientHeight) return;
-  const bounds = list.getBoundingClientRect();
-  const focused = document.activeElement;
-  const target = entry.contains(focused) && !focused.matches('[data-recent-commit]') ? focused : entry;
-  const item = target.getBoundingClientRect();
-  if (item.top < bounds.top || item.height > list.clientHeight) list.scrollTop += item.top - bounds.top;
-  else if (item.bottom > bounds.bottom) list.scrollTop += item.bottom - bounds.bottom;
-  ui.recentScrollTop = list.scrollTop;
-}
-
-function recentCommits(s) { return (s.recentCommits || s.commits || []).slice(0, 5); }
-
-function renderRecentCommitPreview(commit) {
-  let content = '';
-  if (ui.recentDetailsLoading) content = '<div class="commit-recent-status" role="status">Loading changed files…</div>';
-  else if (ui.recentDetailsError) content = `<div class="commit-recent-status" role="alert">${escapeHtml(ui.recentDetailsError)} <button data-recent-retry="${escapeHtml(commit.hash)}">Retry</button></div>`;
-  else if (ui.recentDetails) {
-    const files = ui.recentDetails.files || [];
-    content = `<div class="commit-recent-file-count">${files.length} ${files.length === 1 ? 'changed file' : 'changed files'}</div>${files.slice(0, 8).map((file) => {
-      const { kind, label } = commitFileState(file);
-      return `<button class="commit-recent-file ${kind}" data-recent-file="${escapeHtml(file.path)}" data-original-path="${escapeHtml(file.originalPath || '')}" data-kind="${escapeHtml(file.status || '')}" title="${label}: ${escapeHtml(file.originalPath ? `${file.originalPath} → ${file.path}` : file.path)}" aria-label="${label}: ${escapeHtml(file.path)}; view committed diff">${renderFileTypeIcon(file, ui.recentDetails.fileIcons)}${renderCompactCommitFile(file)}</button>`;
-    }).join('')}${files.length > 8 ? `<div class="commit-recent-status">${files.length - 8} more in History</div>` : ''}`;
-  }
-  return `<div class="commit-recent-preview" id="recent-${escapeHtml(commit.hash)}" aria-busy="${ui.recentDetailsLoading}">${content}<button class="commit-recent-history" data-recent-history="${escapeHtml(commit.hash)}">Open in History ${icon('arrow-right')}</button></div>`;
-}
-
-function renderRecentCommits(s) {
-  const commits = recentCommits(s);
-  return `<section class="commit-recent" aria-label="Recent commits">
-    <div class="commit-lower-heading"><button class="commit-recent-toggle" data-action="toggle-recent-commits" aria-label="${ui.recentCommitsCollapsed ? 'Expand' : 'Collapse'} recent commits" aria-expanded="${!ui.recentCommitsCollapsed}" aria-controls="kivo-recent-list">${icon(ui.recentCommitsCollapsed ? 'chevron-right' : 'chevron-down')}<span>Recent commits</span></button><button class="commit-recent-view-all" data-action="show-log" aria-label="Show all commit history">View all</button></div>
-    <div class="commit-recent-list" id="kivo-recent-list" ${ui.recentCommitsCollapsed ? 'hidden' : ''}>${commits.length ? commits.map((commit) => {
-      const timestamp = absoluteTime(commit.date);
-      const time = recentCommitTime(commit.date);
-      const expanded = ui.recentSelectedHash === commit.hash;
-      return `<div class="commit-recent-entry" data-hash="${escapeHtml(commit.hash)}"><button class="commit-recent-row ${commit.unpushedTo ? 'unpushed' : ''}" data-recent-commit="${escapeHtml(commit.hash)}" aria-expanded="${expanded}" ${expanded ? `aria-controls="recent-${escapeHtml(commit.hash)}"` : ''} title="${expanded ? 'Hide' : 'Show'} changed files · ${escapeHtml(commit.subject)}">
-        <span class="commit-recent-node" aria-hidden="true"></span><span class="commit-recent-copy"><strong title="${escapeHtml(commit.subject)}">${escapeHtml(commit.subject)}</strong><span class="commit-recent-meta"><code>${escapeHtml(commit.shortHash)}</code>${renderUnpushedBadge(commit)}<span class="commit-recent-author" title="${escapeHtml(commit.author)}">${escapeHtml(commit.author)}</span><time datetime="${escapeHtml(commit.date)}" title="${timestamp}">${escapeHtml(time)}</time></span></span>
-      </button>${expanded ? renderRecentCommitPreview(commit) : ''}</div>`;
-    }).join('') : '<div class="commit-recent-empty" role="status">No commits yet. Your first commit will appear here.</div>'}</div>
-  </section>`;
 }
 
 function renderFile(change, listId) {
@@ -2736,7 +2633,7 @@ function renderLogFilterBar(s, commits) {
   const countLabel = historySearchActive()
     ? ui.historySearchLoading ? (commits.length ? text('Updating history…', '正在更新历史记录…') : text('Searching history…', '正在搜索历史记录…'))
       : `${commits.length}${ui.historySearch?.hasMore ? '+' : ''}${text(' matching', ' 条匹配')}`
-    : ref ? `${commits.length}${text(' of ', ' / ')}${s.commits.length}${text(s.commitsHasMore ? ' loaded' : '', ' 条')}`
+    : ref && commits.length !== s.commits.length ? `${commits.length}${text(' of ', ' / ')}${s.commits.length}${text(s.commitsHasMore ? ' loaded' : '', ' 条')}`
       : text(`${s.commits.length}${s.commitsHasMore ? '+ loaded' : ''}`, `已加载 ${s.commits.length}${s.commitsHasMore ? '+' : ''} 条`);
   const allRefs = text('All refs', '所有引用');
   const filters = text('Advanced filters', '高级筛选');
@@ -3614,19 +3511,12 @@ function commitPanelBounds(splitter) {
     return height + child.getBoundingClientRect().height + (Number.parseFloat(style.marginTop) || 0) + (Number.parseFloat(style.marginBottom) || 0);
   }, 0);
   const form = (panel?.getBoundingClientRect().height || 0) - (editor?.getBoundingClientRect().height || 0);
-  const view = content?.closest('.changes-content');
-  const fitsCleanContent = view && !view.matches('.recent-resized, .recent-collapsed') &&
-    tree?.querySelector('.commit-empty-list.is-clean') && !content.querySelector('.conflict-state') &&
-    window.matchMedia('(min-height: 560px)').matches;
-  // A content-sized upper pane cannot use its current height as its growth budget.
-  const paneHeight = fitsCleanContent
-    ? view.clientHeight - (view.querySelector('.commit-lower')?.offsetHeight || 0) - (view.querySelector('.commit-zone-splitter')?.offsetHeight || 0)
-    : (content?.clientHeight || 0);
+  const paneHeight = content?.clientHeight || 0;
   const available = paneHeight - chrome - form;
   // Normally reserve four rows of changes. If selection controls wrap, yield
   // some of that space to the editor instead of clipping the line being typed.
   // This adjusts the ceiling only; an explicitly collapsed editor stays at 0.
-  const treeReserve = clamp(available - COMMIT_PANEL_COMPACT_HEIGHT, 40, 112);
+  const treeReserve = clamp(available - COMMIT_PANEL_COMPACT_HEIGHT, 40, clamp(paneHeight * .2, 40, 112));
   // The short, scrollable layout can fit an editor independently of the
   // visible pane height, so even a collapsed draft can be expanded there.
   const shortScrollable = panel?.querySelector('.commit-selection-hidden') &&
@@ -3646,18 +3536,20 @@ function updateCommitMessageBudget() {
   splitter.setAttribute('aria-valuenow', String(Math.round(panel?.querySelector('#commit-message')?.getBoundingClientRect().height || 0)));
 }
 
-function applyCommitPanelHeight(splitter, height) {
+function applyCommitPanelHeight(splitter, height, auto = false) {
   if (!splitter) return 0;
   const panel = splitter.closest('.commit-upper')?.querySelector('.commit-panel');
   const { minimum, maximum } = commitPanelBounds(splitter);
   const next = clamp(height, minimum, maximum);
-  ui.commitMessageHeight = next;
-  panel?.style.setProperty('--commit-message-height', `${next}px`);
-  panel?.classList.toggle('message-collapsed', next === 0);
-  syncCommitMessageDisclosure(panel, next > 0);
+  ui.commitMessageAuto = auto;
+  ui.commitMessageHeight = auto ? COMMIT_PANEL_DEFAULT_HEIGHT : next;
+  if (auto) panel?.style.removeProperty('--commit-message-height');
+  else panel?.style.setProperty('--commit-message-height', `${next}px`);
+  panel?.classList.toggle('message-collapsed', !auto && next === 0);
+  syncCommitMessageDisclosure(panel, auto || next > 0);
   splitter.setAttribute('aria-valuemin', String(minimum));
   splitter.setAttribute('aria-valuemax', String(maximum));
-  splitter.setAttribute('aria-valuenow', String(next));
+  splitter.setAttribute('aria-valuenow', String(auto ? Math.round(panel.querySelector('#commit-message').getBoundingClientRect().height) : next));
   return next;
 }
 
@@ -3683,7 +3575,7 @@ function finishCommitPanelResize(commit = true) {
   if (resize.splitter.hasPointerCapture?.(resize.pointerId)) resize.splitter.releasePointerCapture?.(resize.pointerId);
   document.body.classList.remove('commit-panel-resizing');
   if (commit) persist();
-  else applyCommitPanelHeight(resize.splitter, resize.initialHeight);
+  else applyCommitPanelHeight(resize.splitter, resize.initialHeight, resize.initialAuto);
 }
 
 function startCommitPanelResize(event) {
@@ -3708,7 +3600,7 @@ function startCommitPanelResize(event) {
   const cancel = (pointerEvent) => {
     if (pointerEvent.pointerId === pointerId) finishCommitPanelResize(false);
   };
-  activeCommitPanelResize = { splitter, pointerId, initialHeight, move, complete, cancel };
+  activeCommitPanelResize = { splitter, pointerId, initialHeight, initialAuto: ui.commitMessageAuto, move, complete, cancel };
   splitter.setPointerCapture?.(pointerId);
   splitter.addEventListener('pointermove', move);
   splitter.addEventListener('pointerup', complete);
@@ -3725,87 +3617,14 @@ function adjustCommitPanelHeight(event) {
     ? minimum
     : event.key === 'End'
       ? maximum
-      : ui.commitMessageHeight + (event.key === 'ArrowUp' ? step : -step);
+      : Number(event.currentTarget.getAttribute('aria-valuenow')) + (event.key === 'ArrowUp' ? step : -step);
   event.preventDefault();
   applyCommitPanelHeight(event.currentTarget, height);
   persist();
 }
 
 function resetCommitPanelHeight(event) {
-  applyCommitPanelHeight(event.currentTarget, COMMIT_PANEL_DEFAULT_HEIGHT);
-  persist();
-}
-
-function applyCommitZonePercent(splitter, percent) {
-  const next = Math.round(clamp(percent, 50, 90));
-  ui.commitZonePercent = next;
-  ui.commitZoneResized = true;
-  splitter.parentElement?.classList.add('recent-resized');
-  splitter.parentElement?.querySelector('.commit-upper')?.style.setProperty('flex-basis', `${next}%`);
-  updateCommitMessageBudget();
-  splitter.setAttribute('aria-valuenow', String(next));
-  return next;
-}
-
-function resetCommitZoneSize() {
-  ui.commitZonePercent = COMMIT_ZONE_DEFAULT_PERCENT;
-  ui.commitZoneResized = false;
-  persist();
-  render();
-}
-
-function finishCommitZoneResize(save = true) {
-  const resize = activeCommitZoneResize;
-  if (!resize) return;
-  resize.splitter.removeEventListener('pointermove', resize.move);
-  resize.splitter.removeEventListener('pointerup', resize.complete);
-  resize.splitter.removeEventListener('pointercancel', resize.cancel);
-  if (resize.splitter.hasPointerCapture?.(resize.pointerId)) resize.splitter.releasePointerCapture?.(resize.pointerId);
-  document.body.classList.remove('commit-zone-resizing');
-  activeCommitZoneResize = undefined;
-  if (save) persist();
-  else {
-    ui.commitZoneResized = resize.initialResized;
-    ui.commitZonePercent = resize.initialPercent;
-    render();
-  }
-}
-
-function startCommitZoneResize(event) {
-  if (event.button !== 0 || activeCommitZoneResize) return;
-  const splitter = event.currentTarget;
-  const content = splitter.closest('.changes-content');
-  if (!content?.clientHeight) return;
-  event.preventDefault();
-  const initialResized = ui.commitZoneResized;
-  const initialPercent = ui.commitZonePercent;
-  const startPercent = (content.querySelector('.commit-upper')?.getBoundingClientRect().height || 0) * 100 / content.clientHeight;
-  const startY = event.clientY;
-  const move = (pointerEvent) => {
-    if (pointerEvent.pointerId !== event.pointerId) return;
-    applyCommitZonePercent(splitter, startPercent + (pointerEvent.clientY - startY) * 100 / content.clientHeight);
-  };
-  const complete = (pointerEvent) => { if (pointerEvent.pointerId === event.pointerId) finishCommitZoneResize(true); };
-  const cancel = (pointerEvent) => { if (pointerEvent.pointerId === event.pointerId) finishCommitZoneResize(false); };
-  activeCommitZoneResize = { splitter, pointerId: event.pointerId, initialPercent, initialResized, move, complete, cancel };
-  splitter.setPointerCapture?.(event.pointerId);
-  splitter.addEventListener('pointermove', move);
-  splitter.addEventListener('pointerup', complete);
-  splitter.addEventListener('pointercancel', cancel);
-  document.body.classList.add('commit-zone-resizing');
-}
-
-function adjustCommitZonePercent(event) {
-  if (!['ArrowUp', 'ArrowDown', 'Home'].includes(event.key)) return;
-  event.preventDefault();
-  if (event.key === 'Home') {
-    resetCommitZoneSize();
-    return;
-  }
-  const content = event.currentTarget.closest('.changes-content');
-  const percent = ui.commitZoneResized ? ui.commitZonePercent
-    : (content?.querySelector('.commit-upper')?.getBoundingClientRect().height || 0) * 100 / (content?.clientHeight || 1);
-  applyCommitZonePercent(event.currentTarget, percent + (event.key === 'ArrowDown' ? 3 : -3));
+  applyCommitPanelHeight(event.currentTarget, COMMIT_PANEL_DEFAULT_HEIGHT, true);
   persist();
 }
 
@@ -3938,13 +3757,6 @@ function bind() {
   once('[data-commit]', 'click', (event) => {
     if (event.target.closest('[data-commit-row-menu]')) return openCommitContextMenu(event);
     selectCommit(event.currentTarget.dataset.commit, { toggle: event.ctrlKey || event.metaKey, range: event.shiftKey });
-  });
-  once('[data-recent-commit]', 'click', (event) => selectRecentCommit(event.currentTarget.dataset.recentCommit));
-  once('[data-recent-retry]', 'click', (event) => selectRecentCommit(event.currentTarget.dataset.recentRetry, true));
-  once('[data-recent-history]', 'click', (event) => post('showRecentCommit', { hash: event.currentTarget.dataset.recentHistory }));
-  once('[data-recent-file]', 'click', (event) => {
-    const file = event.currentTarget.dataset;
-    post('openRecentCommitDiff', { root: ui.snapshot.root, hash: ui.recentSelectedHash, path: file.recentFile, originalPath: file.originalPath, kind: file.kind });
   });
   once('[data-push-commit]', 'click', (event) => selectPushCommit(event.currentTarget.dataset.pushCommit));
   once('[data-push-retry]', 'click', (event) => selectPushCommit(event.currentTarget.dataset.pushRetry, true));
@@ -4204,20 +4016,16 @@ function bind() {
   once('[data-commit-detail-splitter]', 'focus', (event) => refreshCommitMetadataAria(event.currentTarget));
   if (document.activeElement?.matches('[data-commit-detail-splitter]')) refreshCommitMetadataAria(document.activeElement);
   once('#commit-message', 'focus', () => {
-    if (ui.commitMessageHeight === 0) { applyCommitPanelHeight(app.querySelector('[data-commit-panel-splitter]'), COMMIT_PANEL_DEFAULT_HEIGHT); persist(); }
+    if (ui.commitMessageHeight === 0) { applyCommitPanelHeight(app.querySelector('[data-commit-panel-splitter]'), COMMIT_PANEL_DEFAULT_HEIGHT, true); persist(); }
   });
   once('[data-commit-panel-splitter]', 'pointerdown', startCommitPanelResize);
   once('[data-commit-panel-splitter]', 'dblclick', resetCommitPanelHeight);
   once('[data-commit-panel-splitter]', 'keydown', adjustCommitPanelHeight);
-  once('#kivo-commit-changes, #kivo-recent-list', 'scroll', event => {
-    if (event.currentTarget.id === 'kivo-commit-changes') ui.changesScrollTop = event.currentTarget.scrollTop;
-    else ui.recentScrollTop = event.currentTarget.scrollTop;
+  once('#kivo-commit-changes', 'scroll', event => {
+    ui.changesScrollTop = event.currentTarget.scrollTop;
     clearTimeout(commitScrollTimer);
     commitScrollTimer = setTimeout(persist, 120);
   });
-  once('[data-commit-zone-splitter]', 'pointerdown', startCommitZoneResize);
-  once('[data-commit-zone-splitter]', 'dblclick', resetCommitZoneSize);
-  once('[data-commit-zone-splitter]', 'keydown', adjustCommitZonePercent);
   once('[data-pull-strategy]', 'click', (event) => {
     event.stopPropagation();
     if (ui.busy) return;
@@ -4547,7 +4355,7 @@ function handleAction(action, origin) {
   }
   if (action === 'edit-commit-message') {
     const expand = ui.commitMessageHeight === 0;
-    applyCommitPanelHeight(app.querySelector('[data-commit-panel-splitter]'), expand ? COMMIT_PANEL_DEFAULT_HEIGHT : 0);
+    applyCommitPanelHeight(app.querySelector('[data-commit-panel-splitter]'), expand ? COMMIT_PANEL_DEFAULT_HEIGHT : 0, expand);
     persist();
     if (expand) app.querySelector('#commit-message')?.focus();
     return;
@@ -4555,13 +4363,6 @@ function handleAction(action, origin) {
   if (action === 'clear-change-filters') {
     ui.changeQuery = ''; ui.changeFilter = 'all'; persist(); render();
     app.querySelector('#change-search')?.focus();
-    return;
-  }
-  if (action === 'toggle-recent-commits') {
-    ui.recentCommitsCollapsed = !ui.recentCommitsCollapsed;
-    persist();
-    render();
-    requestAnimationFrame(() => app.querySelector('[data-action="toggle-recent-commits"]')?.focus());
     return;
   }
   if (action === 'close-commit-review') {
@@ -5248,14 +5049,12 @@ window.addEventListener('message', (event) => {
       }
     }
     if (previousRoot === nextRoot && previousBranch !== message.payload.branch) {
-      clearRecentCommitPreview(true);
       requestAnimationFrame(() => {
         if (ui.snapshot?.root !== nextRoot || ui.snapshot?.branch !== message.payload.branch) return;
         const title = app.querySelector(surface === 'history' ? '.log-current-branch .checkout-branch-label' : '.commit-header-branch .checkout-branch-label');
         playMotion(title, [{ opacity: .45, transform: 'translateY(2px)' }, { opacity: 1, transform: 'translateY(0)' }], { duration: motionTiming.result, easing: motionTiming.easing });
       });
     }
-    else if (ui.recentSelectedHash && !recentCommits(message.payload).some((commit) => commit.hash === ui.recentSelectedHash)) clearRecentCommitPreview();
     // An ordinary repository snapshot cannot acknowledge a filtered page.
     if (!historySearchActive()) {
       if (ui.historyPageBaseline === undefined || message.payload.commits.length > ui.historyPageBaseline || !message.payload.commitsHasMore) {
@@ -5320,7 +5119,6 @@ window.addEventListener('message', (event) => {
     ui.pushReviewOrigin = undefined;
     ui.pushPreparing = undefined;
     clearPushCommitPreview(true);
-    clearRecentCommitPreview(true);
     ui.snapshot = undefined;
     ui.repositoryLoading = message.type === 'repositoryLoading';
     ui.repositoryUnavailable = message.reason === 'no-repository';
@@ -5399,16 +5197,6 @@ window.addEventListener('message', (event) => {
     ui.lastFetchedAt = message.lastFetchedAt;
     ui.syncError = message.error;
     render();
-  }
-  if (message.type === 'recentCommitDetails' || message.type === 'recentCommitDetailsError') {
-    const hash = message.payload?.hash || message.hash;
-    if (message.root !== ui.snapshot?.root || message.requestId !== ui.recentRequestId || hash !== ui.recentSelectedHash) return;
-    ui.recentDetailsLoading = false;
-    ui.recentDetailsError = message.type === 'recentCommitDetailsError' ? message.message || 'Unable to load changed files.' : undefined;
-    ui.recentDetails = message.type === 'recentCommitDetails' ? message.payload : undefined;
-    if (ui.recentDetails) ui.recentDetailsCache.set(hash, ui.recentDetails);
-    render();
-    requestAnimationFrame(() => revealRecentCommit(hash));
   }
   if (message.type === 'commitDetails') {
     if (message.payload?.hash !== ui.selectedCommitHash) return;
@@ -5546,11 +5334,6 @@ document.addEventListener('keydown', (event) => {
   if (activeCommitPanelResize) {
     event.preventDefault();
     finishCommitPanelResize(false);
-    return;
-  }
-  if (activeCommitZoneResize) {
-    event.preventDefault();
-    finishCommitZoneResize(false);
     return;
   }
   if (ui.branchContextMenu) {

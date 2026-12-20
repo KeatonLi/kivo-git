@@ -46,9 +46,6 @@ type WebviewMessage = WorktreeReviewMessage
   | { type: 'pushCommitDetails'; id: number; root: string; hash: string; requestId: number }
   | { type: 'openPushCommitDiff'; id: number; root: string; hash: string; path: string }
   | { type: 'commitDetails'; hash: string }
-  | { type: 'recentCommitDetails'; hash: string; root: string; requestId: number }
-  | { type: 'openRecentCommitDiff'; hash: string; root: string; path: string; originalPath?: string; kind?: string }
-  | { type: 'showRecentCommit'; hash: string }
   | { type: 'openDiff'; path: string; originalPath?: string; kind?: string; preview?: boolean }
   | { type: 'openStagedDiff' | 'openUnstagedDiff'; path: string }
   | { type: 'openFile'; path: string }
@@ -759,13 +756,6 @@ export class IdeaGitViewProvider implements vscode.WebviewViewProvider, vscode.T
       await this.showLog();
       return;
     }
-    if (message.type === 'showRecentCommit') {
-      if (![...(this.lastSnapshot?.recentCommits || []), ...(this.lastSnapshot?.commits || [])].some((commit) => commit.hash === message.hash)) return;
-      this.pendingHistoryCommitHash = message.hash;
-      await this.showLog();
-      await this.deliverPendingNavigation('history');
-      return;
-    }
     if (message.type === 'showChanges') {
       await this.showChanges();
       return;
@@ -953,27 +943,6 @@ export class IdeaGitViewProvider implements vscode.WebviewViewProvider, vscode.T
           await this.openCommitDiff(client, message.hash, file.path, file.originalPath, file.status, details, true);
           return;
         }
-        case 'recentCommitDetails': {
-          if (message.root !== this.lastSnapshot?.root || this.selectedWorkspace()?.uri.fsPath !== client.workspaceRoot ||
-              !this.lastSnapshot?.recentCommits?.some((commit) => commit.hash === message.hash) ||
-              !Number.isSafeInteger(message.requestId) || message.requestId < 0) return;
-          const root = message.root;
-          try {
-            const details = await client.commitDetails(message.hash);
-            if (this.lastSnapshot?.root !== root || this.selectedWorkspace()?.uri.fsPath !== client.workspaceRoot) return;
-            const view = this.views.get(surface);
-            await this.postToView(surface, { type: 'recentCommitDetails', root, requestId: message.requestId,
-              payload: { ...details, fileIcons: view ? this.fileIconTheme.iconsFor(view.webview, details.files.map((file) => file.path)) : {} } });
-          } catch (error) {
-            await this.postToView(surface, { type: 'recentCommitDetailsError', root, requestId: message.requestId, hash: message.hash, message: this.errorText(error) });
-          }
-          return;
-        }
-        case 'openRecentCommitDiff':
-          if (message.root !== this.lastSnapshot?.root || this.selectedWorkspace()?.uri.fsPath !== client.workspaceRoot ||
-              !this.lastSnapshot?.recentCommits?.some((commit) => commit.hash === message.hash)) return;
-          await this.openCommitDiff(client, message.hash, message.path, message.originalPath, message.kind);
-          return;
         case 'commitDetails':
           try {
             const details = await this.getHistoryDiffDetails(client, message.hash, true);

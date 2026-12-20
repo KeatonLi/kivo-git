@@ -723,7 +723,30 @@ describe('GitClient integration', { timeout: 15_000 }, () => {
     expect(rootDetails.files.map((file) => file.path)).toContain('alpha.txt');
   });
 
-  it('keeps the five recent HEAD commits independent of History filters and refreshes after commits or checkout', async () => {
+  it('appends past 400 commits without gaps or duplicates across a merge', async () => {
+    const root = await createRepository();
+    // Build a deep history in one process so CI does not need hundreds of git invocations.
+    const input = Array.from({ length: 493 }, (_, index) => [
+      'commit refs/heads/history', `mark :${index + 1}`,
+      `committer Test <test@example.com> ${1700000000 + index} +0000`,
+      'data 6', `id-${String(index).padStart(3, '0')}`,
+      ...(index === 90 ? ['from :81'] : index === 100 ? ['from :100', 'merge :90'] : []), ''
+    ].join('\n')).join('\n');
+    await new Promise<void>((resolve, reject) => {
+      const child = execFile('git', ['fast-import', '--quiet'], { cwd: root }, error => error ? reject(error) : resolve());
+      child.stdin!.end(input);
+    });
+    const expected = (await git(root, ['rev-list', '--topo-order', 'history'])).split('\n');
+    expect(expected).toHaveLength(493);
+    const client = new GitClient(root);
+    for (const limit of [80, 160, 240, 320, 400, 480, 560]) {
+      const snapshot = await client.snapshot(limit, 'history');
+      expect(snapshot.commits.map(commit => commit.hash)).toEqual(expected.slice(0, limit));
+      expect(snapshot.commitsHasMore).toBe(limit < expected.length);
+    }
+  });
+
+  it('keeps a branch page isolated and refreshes the tip when changing history scope', async () => {
     const root = await createRepository();
     const initial = await git(root, ['rev-parse', 'HEAD']);
     await git(root, ['branch', 'old-branch']);
@@ -731,12 +754,19 @@ describe('GitClient integration', { timeout: 15_000 }, () => {
     const client = new GitClient(root);
     const filtered = await client.snapshot(1, 'old-branch');
     expect(filtered.commits.map((commit) => commit.hash)).toEqual([initial]);
-    expect(filtered.recentCommits?.map((commit) => commit.subject)).toEqual(['main 5', 'main 4', 'main 3', 'main 2', 'main 1']);
-    expect((await client.snapshot(80)).recentCommits).toEqual(filtered.recentCommits);
+    expect(filtered.commitsHasMore).toBe(false);
+    expect(filtered).not.toHaveProperty('recentCommits');
+    const first = await client.snapshot(3, 'main');
+    expect(first.commitsHasMore).toBe(true);
+    const run = vi.spyOn(client as never, 'run');
+    const next = await client.snapshot(7, 'main');
+    const log = run.mock.calls.find(([args]) => (args as string[])[0] === 'log');
+    expect(log?.[0]).toEqual(expect.arrayContaining(['--skip=3', '-n', '5']));
+    expect(next.commits.slice(0, 3)).toEqual(first.commits);
+    expect(next.commitsHasMore).toBe(false);
     await git(root, ['commit', '--allow-empty', '-m', 'new tip']);
-    expect((await client.snapshot(1, 'old-branch')).recentCommits?.[0]?.subject).toBe('new tip');
-    await git(root, ['switch', 'old-branch']);
-    expect((await client.snapshot()).recentCommits?.map((commit) => commit.hash)).toEqual([initial]);
+    expect((await client.snapshot(1, 'main')).commits[0]?.subject).toBe('new tip');
+    expect((await client.snapshot(1, 'old-branch')).commits[0]?.hash).toBe(initial);
   });
 
   it('can return identical snapshots when switching between refs at the same tip', async () => {
@@ -757,7 +787,6 @@ describe('GitClient integration', { timeout: 15_000 }, () => {
     const emptyClient = new GitClient(emptyRoot);
     await emptyClient.initialize();
     expect((await emptyClient.snapshot()).commits).toEqual([]);
-    expect((await emptyClient.snapshot()).recentCommits).toEqual([]);
 
     const root = await createRepository();
     await git(root, ['checkout', '--detach']);
@@ -765,7 +794,6 @@ describe('GitClient integration', { timeout: 15_000 }, () => {
     const client = new GitClient(root);
     await client.initialize();
     expect((await client.snapshot()).commits[0]?.subject).toBe('detached revision');
-    expect((await client.snapshot()).recentCommits?.[0]?.subject).toBe('detached revision');
   });
 
   it('reuses history on file changes and refreshes it when Git refs move', async () => {
@@ -775,14 +803,14 @@ describe('GitClient integration', { timeout: 15_000 }, () => {
     const run = vi.spyOn(client as never, 'run');
     await client.snapshot();
     const logCalls = () => run.mock.calls.filter(([args]) => (args as string[])[0] === 'log').length;
-    expect(logCalls()).toBe(2); // History and HEAD's recent commits have independent cached queries.
+    expect(logCalls()).toBe(1); // The sidebar no longer runs its own log query.
     await fs.appendFile(path.join(root, 'alpha.txt'), 'working tree only\n');
     expect((await client.snapshot()).changes.length).toBeGreaterThan(0);
-    expect(logCalls()).toBe(2);
+    expect(logCalls()).toBe(1);
     await git(root, ['add', 'alpha.txt']);
     await git(root, ['commit', '-m', 'move branch tip']);
     expect((await client.snapshot()).commits[0]?.subject).toBe('move branch tip');
-    expect(logCalls()).toBe(4);
+    expect(logCalls()).toBe(2);
   });
 
   it('refreshes upstream ahead and behind counts after fetching remote refs', async () => {
@@ -811,7 +839,7 @@ describe('GitClient integration', { timeout: 15_000 }, () => {
     await client.initialize();
     const stale = await client.snapshot();
     expect(stale).toMatchObject({ upstream: 'origin/main', ahead: 1, behind: 0 });
-    expect(stale.recentCommits?.[0]).toMatchObject({ subject: 'local work', unpushedTo: 'origin/main' });
+    expect(stale.commits[0]).toMatchObject({ subject: 'local work', unpushedTo: 'origin/main' });
     const remoteBefore = stale.branches.find((branch) => branch.name === 'origin/main')?.oid;
 
     await client.fetch(true);
@@ -843,14 +871,11 @@ describe('GitClient integration', { timeout: 15_000 }, () => {
     const client = new GitClient(root);
     const initial = await client.snapshot();
     expect(initial.commits.filter((commit) => commit.unpushedTo).map((commit) => commit.subject)).toEqual(['local two', 'local one']);
-    expect(initial.recentCommits?.filter((commit) => commit.unpushedTo)).toHaveLength(2);
     expect((await client.snapshot(80, 'review')).commits.filter((commit) => commit.unpushedTo)).toHaveLength(3);
-    expect((await client.snapshot(80, 'review')).recentCommits?.filter((commit) => commit.unpushedTo)).toHaveLength(2);
     await git(root, ['push', 'origin', `${first}:refs/heads/main`]);
-    expect((await client.snapshot()).recentCommits?.filter((commit) => commit.unpushedTo).map((commit) => commit.subject)).toEqual(['local two']);
+    expect((await client.snapshot()).commits.filter((commit) => commit.unpushedTo).map((commit) => commit.subject)).toEqual(['local two']);
     await client.push(await client.pushPreview());
     expect((await client.snapshot()).commits.some((commit) => commit.unpushedTo)).toBe(false);
-    expect((await client.snapshot()).recentCommits?.some((commit) => commit.unpushedTo)).toBe(false);
     expect((await client.snapshot(80, 'review')).commits.filter((commit) => commit.unpushedTo).map((commit) => commit.subject)).toEqual(['review only']);
     await git(root, ['branch', '--unset-upstream', 'review']);
     expect((await client.snapshot(80, 'review')).commits.some((commit) => commit.unpushedTo)).toBe(false);

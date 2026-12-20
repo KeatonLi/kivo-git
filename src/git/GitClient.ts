@@ -31,7 +31,6 @@ export interface CheckoutReview {
 export class GitClient {
   private store?: ChangelistStore;
   private historyCache?: { key: string; limit: number; commits: CommitSummary[]; hasMore: boolean; nextHash?: string };
-  private recentCache?: { head: string; commits: CommitSummary[] };
   private outgoingCache = new Map<string, Promise<Set<string>>>();
   private pushReviewRevisions = new WeakMap<PushPreview, string>();
 
@@ -119,16 +118,10 @@ export class GitClient {
     const exactRef = selectedBranch
       ? `refs/${selectedBranch.remote ? 'remotes' : 'heads'}/${selectedBranch.name}`
       : selectedTag ? `refs/tags/${selectedTag.name}` : undefined;
-    const [commitWindow, recentCommits] = await Promise.all([
-      this.getCommits(currentBranch, commitLimit, exactRef),
-      this.getRecentCommits(parsed.headOid)
-    ]);
+    const commitWindow = await this.getCommits(currentBranch, commitLimit, exactRef);
     const headBranch = branches.find((branch) => branch.current && !branch.remote);
     const historyBranch = historyRef ? selectedBranch?.remote ? undefined : selectedBranch : headBranch;
-    const [commitsWithPushState, recentWithPushState] = await Promise.all([
-      this.markOutgoingCommits(commitWindow.commits, historyBranch, branches),
-      this.markOutgoingCommits(recentCommits, headBranch, branches, parsed.headOid)
-    ]);
+    const commitsWithPushState = await this.markOutgoingCommits(commitWindow.commits, historyBranch, branches);
     return {
       worktrees,
       repositoryName: path.basename(topLevel.replace(/\r?\n$/, '')),
@@ -142,12 +135,12 @@ export class GitClient {
       branches,
       tags,
       commits: commitsWithPushState,
-      recentCommits: recentWithPushState,
       commitsHasMore: commitWindow.hasMore
     };
   }
 
-  private async markOutgoingCommits(commits: CommitSummary[], branch: BranchSummary | undefined, branches: BranchSummary[], head = branch?.oid): Promise<CommitSummary[]> {
+  private async markOutgoingCommits(commits: CommitSummary[], branch: BranchSummary | undefined, branches: BranchSummary[]): Promise<CommitSummary[]> {
+    const head = branch?.oid;
     const upstream = branches.find((candidate) => candidate.name === branch?.upstream);
     if (!head || !branch?.upstream || !upstream?.oid || head === upstream.oid || !commits.length) return commits;
     const key = `${head}\0${upstream.oid}`;
@@ -160,15 +153,6 @@ export class GitClient {
     const outgoing = await query.catch((error: unknown) => { this.outgoingCache.delete(key); throw error; });
     // Keep raw history caches unchanged so moving the tracking ref clears old marks.
     return commits.map((commit) => outgoing.has(commit.hash) ? { ...commit, unpushedTo: branch.upstream } : commit);
-  }
-
-  private async getRecentCommits(head?: string): Promise<CommitSummary[]> {
-    if (!head) return [];
-    if (this.recentCache?.head === head) return this.recentCache.commits;
-    const output = await this.run(['log', head, '--topo-order', '-n', '5', '--date=iso-strict', '-z', '--pretty=format:%H%x1f%h%x1f%P%x1f%an%x1f%aI%x1f%s%x1e']);
-    const commits = layoutCommits(this.parseCommitLog(output, new Map()));
-    this.recentCache = { head, commits };
-    return commits;
   }
 
   async getBranches(): Promise<BranchSummary[]> {

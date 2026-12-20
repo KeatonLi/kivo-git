@@ -29,7 +29,7 @@ describe('History pagination gesture', () => {
     expect(restoreGraphScroll).not.toHaveBeenCalled();
   });
 
-  it('prefetches within one and a half viewports while scrolling', async () => {
+  it('prefetches within one and a half screens, only for a scrolled list', async () => {
     const source = await readFile(path.join(process.cwd(), 'media', 'main.js'), 'utf8');
     const start = source.indexOf('function onGraphScroll(');
     const end = source.indexOf('\nfunction reachableCommitHashes(', start);
@@ -37,7 +37,6 @@ describe('History pagination gesture', () => {
     const scroll = runInNewContext(`${source.slice(start, end)}\nonGraphScroll`, {
       ui: { graphScrollTop: 0 },
       GRAPH_ROW_HEIGHT: 30,
-      GRAPH_BOTTOM_EPSILON: 2,
       graphScrollFrame: undefined,
       requestAnimationFrame: () => 1,
       requestMoreHistory

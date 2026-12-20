@@ -62,7 +62,9 @@ describe('commit editor drag', () => {
   it('gives the editor space for two lines when warnings leave less room than usual', async () => {
     const r = await resize(293);
     r.move(-300);
-    expect(r.height()).toBe(48);
+    expect(r.height()).toBeGreaterThanOrEqual(48);
+    // Keep 20% of a short pane available for the list after toolbar and form controls.
+    expect(293 - 105 - 66 - r.height()).toBeCloseTo(293 * .2);
     r.move(400);
     expect(r.height()).toBe(0);
   });
