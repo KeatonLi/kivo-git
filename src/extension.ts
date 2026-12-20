@@ -17,6 +17,8 @@ export function activate(context: vscode.ExtensionContext): void {
       webviewOptions: { retainContextWhenHidden: true }
     }),
     vscode.workspace.registerTextDocumentContentProvider(IdeaGitViewProvider.revisionScheme, provider),
+    vscode.commands.registerCommand('ideaGit.switchWorktree', () => provider.switchWorktree()),
+    vscode.commands.registerCommand('ideaGit.previousWorktree', () => provider.switchWorktree(true)),
     vscode.commands.registerCommand('ideaGit.refresh', () => provider.refresh()),
     vscode.commands.registerCommand('ideaGit.showSupportDiagnostics', () => showSupportDiagnostics(context)),
     vscode.commands.registerCommand('ideaGit.focus', () => provider.showChanges()),

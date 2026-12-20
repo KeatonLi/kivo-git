@@ -163,8 +163,11 @@ export async function verifyCheckoutRecovery(page, openSurface) {
   await page.locator('[data-action="branches"]').click();
   const occupied = page.locator('[data-checkout]').filter({ has: page.locator('.worktree-badge') });
   assert.equal(await occupied.count(), 1); await occupied.click();
-  assert.ok(await page.evaluate(() => window.__vscodeMessages.some(message => message.type === 'openWorktree' && message.branch === window.__occupiedBranch && message.root === fixture.root)));
-  assert.equal(await page.evaluate(() => window.__vscodeMessages.filter(message => message.type === 'checkout').length), 0, 'Opening an occupied branch must not attempt checkout.');
+  assert.deepEqual(await page.evaluate(() => window.__vscodeMessages.filter(message => message.type === 'checkout')),
+    [await page.evaluate(() => ({ type: 'checkout', root: fixture.root, branch: window.__occupiedBranch, remote: false,
+      expectedPath: '/projects/other worktree' }))], 'The picker must request a host-side choice bound to the displayed worktree.');
+  assert.equal(await page.evaluate(() => window.__vscodeMessages.filter(message => message.type === 'openWorktree').length), 0,
+    'Wait for the native decision before opening a folder.');
 
   await page.evaluate(() => {
     for (const type of ['checkout', 'createBranch', 'checkoutRevision']) post(type, { branch: 'test', startPoint: 'HEAD', hash: 'abc1234' });

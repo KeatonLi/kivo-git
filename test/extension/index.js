@@ -15,6 +15,8 @@ exports.run = async function run() {
     'ideaGit.focus',
     'ideaGit.showChanges',
     'ideaGit.showLog',
+    'ideaGit.switchWorktree',
+    'ideaGit.previousWorktree',
     'ideaGit.openResourceDiff',
     'ideaGit.showFileHistory',
     'ideaGit.showSupportDiagnostics',

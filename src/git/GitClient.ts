@@ -1,3 +1,4 @@
+import { mapLimited } from '../mapLimited';
 import { FileTools } from './FileTools';
 import { HistoryActions } from './HistoryActions';
 import { execFile } from 'node:child_process';
@@ -21,7 +22,8 @@ const execFileAsync = promisify(execFile);
 const exactFetchOptions = ['--atomic', '--no-tags', '--no-prune', '--no-prune-tags', '--no-recurse-submodules',
   '--no-write-fetch-head', '--no-auto-maintenance', '--no-write-commit-graph', '--refmap='];
 
-interface CheckoutReview {
+export interface CheckoutReview {
+  shared?: { branch: string; path: string };
   changeCount: number;
   signature: string;
 }
@@ -276,8 +278,11 @@ export class GitClient {
       if (pathFilter && filters.followFile) {
         args.push('--follow', '--', `:(literal)${pathFilter}`);
       } else if (pathFilter) {
-        // In the default pathspec mode, * also matches directory separators.
-        const escaped = pathFilter.replace(/[\\*?\[\]]/g, (character) => `\\${character}`);
+        // A wildcard spans directory separators in Git's default pathspec mode.
+        // Use single-character classes for literal metacharacters because Git for
+        // Windows normalizes backslash escapes as directory separators.
+        const queryPath = process.platform === 'win32' ? pathFilter.replaceAll('\\', '/') : pathFilter;
+        const escaped = queryPath.replace(/[\\*?\[\]]/g, character => character === '\\' ? '\\\\' : '[' + character + ']');
         args.push('--', `:(icase)*${escaped}*`);
       }
       matches.push(...this.parseCommitLog(await this.run(args), refs));
@@ -548,9 +553,9 @@ export class GitClient {
     let commonDirectory: Promise<WorktreeDirectoryIdentity | undefined> | undefined;
     const getCommonDirectory = () => commonDirectory ??= this.run(['rev-parse', '--path-format=absolute', '--git-common-dir'])
       .then(value => GitClient.directoryIdentity(value.replace(/\r?\n$/, ''))).catch(() => undefined);
-    const verified = await Promise.all(registered.map(async tree => ({ tree,
+    const verified = await mapLimited(registered, 3, async tree => ({ tree,
       occupied: await this.classifyWorktreeOccupancy(tree, tree === worktrees[0], currentDirectory, getCommonDirectory)
-    })));
+    }));
     for (const { tree, occupied } of verified) {
       if (!tree.branch || !occupied) continue;
       // Git allows forced duplicate registrations. Prefer a usable destination.
@@ -897,7 +902,7 @@ export class GitClient {
       `The current ${operation.kind} is unfinished. Open Changes to resolve conflicts and continue or abort it.\n${operation.files.join('\n')}`);
   }
 
-  private async checkoutPlan(branchName: string, remote: boolean, expected?: CheckoutReview) {
+  private async checkoutPlan(branchName: string, remote: boolean, expected?: CheckoutReview, inspectOccupied = false) {
     await this.checkSwitchState();
     const branches = await this.getBranches();
     const target = branches.find(branch => branch.name === branchName && branch.remote === remote);
@@ -906,24 +911,38 @@ export class GitClient {
     const local = branches.find(branch => !branch.remote && branch.name === localName);
     if (remote && local && local.upstream !== branchName) throw new CheckoutError('tracking-conflict', `${localName} already exists and tracks a different branch. Choose its local branch explicitly.`);
     const occupied = await this.getOccupiedWorktree(localName);
-    if (occupied) throw this.occupiedCheckoutError(localName, occupied, 'No changes were stashed.');
+    if (occupied && (!inspectOccupied || occupied.status !== 'live' || !local || local.current)) {
+      throw this.occupiedCheckoutError(localName, occupied, 'No changes were stashed.');
+    }
+    const shared = occupied ? { branch: localName, path: occupied.path } : undefined;
+    if (expected?.shared && (!shared || expected.shared.branch !== localName || !sameWorktreePath(expected.shared.path, shared.path))) {
+      throw new CheckoutError('checkout-stale', 'The branch changed worktrees. Choose the branch again.');
+    }
     const oid = (local || target).oid!;
     const args = remote && !local ? ['--track', '-c', localName, branchName] : [localName];
     // Checking out a branch needs no History, changelists or recent commit data.
     // Bind the choice to the source branch/HEAD, destination and file statuses.
     const status = await this.run(['status', '--porcelain=v2', '--branch', '--no-ahead-behind', '-z', '--untracked-files=all']);
     const { branch, changes } = parsePorcelainV2(status);
-    const signature = createHash('sha256').update(JSON.stringify([oid, args])).update(status).digest('hex');
+    const signature = createHash('sha256').update(JSON.stringify([oid, args, shared])).update(status).digest('hex');
     if (expected && signature !== expected.signature) {
       const error = new CheckoutError('checkout-stale', 'The current branch, destination or file status changed. Review the switch again.');
       error.actualBranch = branch;
       throw error;
     }
-    return { branch: localName, oid, args, review: { changeCount: changes.length, signature } };
+    return { branch: localName, oid, args, review: { changeCount: changes.length, signature, ...(shared ? { shared } : {}) } };
   }
 
-  async checkCheckout(branchName: string, remote: boolean): Promise<CheckoutReview> {
-    return (await this.checkoutPlan(branchName, remote)).review;
+  async checkCheckout(branchName: string, remote: boolean, inspectOccupied = false): Promise<CheckoutReview> {
+    return (await this.checkoutPlan(branchName, remote, undefined, inspectOccupied)).review;
+  }
+
+  /** The caller must obtain fresh, explicit native consent. Never used by checkout, retry or stash. */
+  async checkoutAnyway(branchName: string, remote: boolean, review: CheckoutReview): Promise<void> {
+    if (!review.shared) throw new CheckoutError('checkout-stale', 'Choose an occupied branch first.');
+    const plan = await this.checkoutPlan(branchName, remote, review, true);
+    // Bypass only the other-worktree guard. Keep Git's tracked, untracked and ignored-file checks.
+    await this.switchAndVerify(['--ignore-other-worktrees', '--', plan.branch], plan.branch, plan.oid);
   }
 
   private occupiedCheckoutError(branch: string, occupied: OccupiedWorktree, detail: string): CheckoutError {
@@ -960,7 +979,7 @@ export class GitClient {
         expectedBranch ? this.getOccupiedWorktree(expectedBranch).catch(() => undefined) : undefined
       ]);
       const changesBlocked = commandError instanceof GitCommandError && /would be overwritten|local changes|untracked working tree files/i.test(commandError.stderr);
-      error = occupied && expectedBranch ? this.occupiedCheckoutError(expectedBranch, occupied, detail)
+      error = occupied && expectedBranch && !switchArgs.includes('--ignore-other-worktrees') ? this.occupiedCheckoutError(expectedBranch, occupied, detail)
         : new CheckoutError(operation ? 'operation-in-progress' : changesBlocked ? 'changes-blocked' : commandError ? 'git-error' : 'checkout-incomplete',
           operation ? `Finish the current ${operation.kind} before switching branches.` : changesBlocked ? 'Switch blocked: local files would be overwritten.' : `Could not switch to ${expectedBranch || expectedOid.slice(0, 8)}.`, changesBlocked
             ? `${detail}

@@ -1,3 +1,4 @@
+import { verifyWorktreeSwitching } from './worktree-switching-regressions.mjs';
 import { verifyPolish } from './polish-regressions.mjs';
 import { verifyAdvanced } from './advanced-regressions.mjs';
 import assert from 'node:assert/strict';
@@ -232,6 +233,7 @@ try {
   });
   page.on('pageerror', (error) => pageErrors.push(error.message));
 
+  await verifyWorktreeSwitching(page, query => openSurface(page, query));
   await verifyDiffReadingPosition(page, query => openSurface(page, query));
   await verifyExperienceRegressions(page, query => openSurface(page, query));
   await verifyHistorySelection(page, query => openSurface(page, query));

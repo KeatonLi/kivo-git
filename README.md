@@ -23,7 +23,13 @@ Kivo Git keeps a familiar two-surface workflow in VS Code: **Commit** stays in t
 
 Checkout failures now retain their reason, Git details and recovery actions. Branches occupied by another worktree can open that directory directly; known blockers are checked before saving a stash. See [checkout and worktree recovery](docs/checkout-reliability.md).
 
-Open **Worktrees** in History to inspect and open registered directories, create one from an unused local branch, or choose **New Branch Worktree from Current…**. To start elsewhere, right-click a single commit in History and choose **New Branch in Worktree…**. Review the exact branch, commit and new directory before confirming. New-branch creation opens the new worktree in a separate VS Code window without switching the current checkout. If Git reports an error after registration, Kivo shows the actual state instead of trying to roll back automatically.
+### Switch between worktrees
+
+Click a branch for History. Double-click or press Alt+Enter to check it out. If another directory owns the branch, choose **Open Existing Worktree**, **Checkout Anyway**, or **Cancel**. Checkout Anyway shares one branch reference between both directories. Avoid concurrent writes. Use **Open in New Window** to keep an active terminal or agent in its own window.
+
+Use **Switch** to search by branch or path, review changes, or open a registered folder. Use the back arrow for the previous worktree. The commands are **Kivo Git: Switch Worktree…** and **Kivo Git: Previous Worktree**. Set `ideaGit.worktreeOpenMode` to `newWindow` to keep the current window by default. History rows show local dates and times to the minute. [Switching guide in Chinese](docs/WORKTREE_SWITCHING.md).
+
+Open **Manage** in History to inspect and open registered directories, create one from an unused local branch, or choose **New Branch Worktree from Current…**. To start elsewhere, right-click a single commit in History and choose **New Branch in Worktree…**. Review the exact branch, commit and new directory before confirming. New-branch creation opens the new worktree in a separate VS Code window without switching the current checkout. If Git reports an error after registration, Kivo shows the actual state instead of trying to roll back automatically.
 
 **Remove Worktree…** checks that the selected linked worktree is clean, including untracked and ignored files, before showing the directory, checkout and commit for review. Removal deletes the working directory, not its branch. Kivo does not offer forced removal; close any other window using that directory and save all edits first.
 

@@ -116,7 +116,7 @@ export class WorktreeReviewController implements vscode.Disposable {
     }
   }
 
-  async open(root: string, target?: { path: string; branch: string }): Promise<void> {
+  async open(root: string, target?: { path: string; branch?: string }): Promise<void> {
     if (!this.isActive(root)) return;
     let selected: WorktreeReviewEntry | undefined;
     if (target) {

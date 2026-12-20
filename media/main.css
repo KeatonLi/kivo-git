@@ -419,6 +419,7 @@ body.commit-detail-resizing .commit-detail-splitter::after { top: 50%; transform
 .file-context-menu { max-height: calc(100vh - 16px); overflow-y: auto; width: min(278px, calc(100vw - 16px)); }
 .context-menu-title { min-width: 0; display: flex; align-items: center; gap: 7px; padding: 5px 7px 6px; color: var(--muted); }
 .context-menu-title .codicon { color: var(--vscode-icon-foreground, var(--muted)); font-size: 13px; }
+.worktree-menu-path { display: block; margin: -3px 8px 6px 29px; color: var(--muted); font-size: var(--kivo-caption); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; direction: rtl; text-align: left; }
 .branch-context-title strong { min-width: 0; overflow: hidden; color: var(--vscode-foreground); text-overflow: ellipsis; white-space: nowrap; font-size: 11px; font-weight: 600; }
 .context-menu-separator { height: 1px; margin: 4px 7px; background: var(--vscode-menu-separatorBackground, var(--vscode-panel-border, var(--border-subtle))); }
 .context-menu button { width: 100%; min-height: 28px; display: flex; align-items: center; gap: 8px; padding: 3px 8px; border-radius: 4px; background: transparent; color: inherit; text-align: left; cursor: pointer; }
@@ -1590,6 +1591,8 @@ body.commit-panel-resizing textarea { transition: none !important; }
   /* At very short heights the form, warnings and checklist no longer all
      fit. Keep them reachable in one scrollable pane rather than clipping. */
   .parity-mode .commit-upper:has(.commit-selection-hidden) { overflow-y: auto; }
+  /* Leave room for fractional text metrics when focus scrolls the expanded draft into view. */
+  .parity-mode .commit-upper:has(.commit-selection-hidden) #commit-message { scroll-margin-block: 6px; }
   .parity-mode .commit-upper:has(.commit-selection-hidden) .commit-changes-tree { min-height: 48px; }
 }
 .parity-mode .commit-recent-file { display: flex; width: 100%; min-width: 0; min-height: 28px; align-items: center; gap: 5px; padding: 5px 3px; border-radius: 3px; text-align: left; background: transparent; cursor: pointer; font-size: 11px; }

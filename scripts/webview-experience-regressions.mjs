@@ -157,7 +157,7 @@ export async function verifyExperienceRegressions(page, openSurface) {
       assert.equal(await folder.getAttribute('title'), `Collapse origin/${namespace}`);
       assert.ok(await folder.locator('.log-branch-folder-name').evaluate(element => element.scrollWidth <= element.clientWidth + 1));
       const branch = branchPane.locator(`[data-log-branch="${ref}"]`);
-      assert.equal(await branch.getAttribute('title'), `Show ${ref} history · Right-click for branch actions`);
+      assert.equal(await branch.getAttribute('title'), `Show ${ref} history · Double-click or Alt+Enter to switch · Right-click for branch actions`);
       await folder.press('Enter');
       assert.equal(await folder.getAttribute('aria-expanded'), 'false');
       await branch.waitFor({ state: 'hidden' });

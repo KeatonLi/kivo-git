@@ -1,10 +1,13 @@
+import { execFileSync } from 'node:child_process';
+import { GitClient } from '../src/git/GitClient';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('vscode', () => ({
-  window: { showQuickPick: vi.fn(), showErrorMessage: vi.fn().mockResolvedValue(undefined), withProgress: vi.fn((_options, action) => action()) },
+  workspace: { workspaceFolders: [], getConfiguration: () => ({ get: () => 'currentWindow' }) },
+  window: { showWarningMessage: vi.fn(), showQuickPick: vi.fn(), showErrorMessage: vi.fn().mockResolvedValue(undefined), withProgress: vi.fn((_options, action) => action()) },
   commands: { executeCommand: vi.fn().mockResolvedValue(undefined) },
   env: { clipboard: { writeText: vi.fn().mockResolvedValue(undefined) } },
   Uri: { file: (fsPath: string) => ({ fsPath }) }, ProgressLocation: { SourceControl: 1 }
@@ -210,6 +213,48 @@ describe('operation failure visibility and recovery', () => {
     await expect(provider.recoverOperation(client, 'history', { root, id: 8, action: 'reviewWorktree' })).rejects.toThrow('changed');
     expect(provider.worktreeReview.open).toHaveBeenCalledOnce();
   });
+  it('opens the verified checkout here or in another window and can copy the path independently', async () => {
+    const { provider } = harness();
+    const base = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'kivo canvas ')));
+    roots.push(base);
+    const branch = 'feature/canvas', root = path.join(base, 'main');
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: base });
+    git('init', '-b', 'main', root);
+    git('-C', root, '-c', 'user.name=Test', '-c', 'user.email=test@example.test', 'commit', '--allow-empty', '-m', 'root');
+    git('-C', root, 'worktree', 'add', '-b', branch, path.join(base, 'linked'));
+    const client = new GitClient(root);
+    const dir = (await client.getOccupiedWorktree(branch))!.path;
+    provider.context = { globalState: { get: () => [], update: vi.fn() } };
+    provider.getClient = vi.fn().mockResolvedValue(client);
+    provider.selectedWorkspace = () => ({ uri: { fsPath: root } });
+    vi.spyOn(client, 'checkCheckout');
+    const message = { type: 'openWorktree', root, branch, expectedPath: dir, requestId: 8 };
+    await provider.handle('history', { ...message, mode: 'here' });
+    expect(vscode.commands.executeCommand).toHaveBeenCalledWith('vscode.openFolder', { fsPath: dir }, { forceReuseWindow: true });
+    expect(provider.postToView).toHaveBeenCalledWith('history', { type: 'worktreeOpenResult', root, requestId: 8, error: undefined });
+    await provider.handle('changes', { ...message, mode: 'new' });
+    expect(vscode.commands.executeCommand).toHaveBeenLastCalledWith('vscode.openFolder', { fsPath: dir }, true);
+    await provider.handle('history', { ...message, mode: 'copy' });
+    expect(vscode.env.clipboard.writeText).toHaveBeenCalledWith(dir);
+    expect(vscode.commands.executeCommand).toHaveBeenCalledTimes(2);
+    expect(client.checkCheckout).not.toHaveBeenCalled();
+    expect(provider.context.globalState.update).toHaveBeenCalledTimes(2);
+  });
+  it('reports stale or busy worktree requests and never opens a reassigned directory', async () => {
+    const { provider, client, root } = harness();
+    const branch = 'feature/canvas';
+    const message = { type: 'openWorktree', mode: 'here', branch, root, expectedPath: '/linked', requestId: 9 };
+    Object.assign(client, { getOccupiedWorktree: vi.fn().mockResolvedValue({ path: '/linked', status: 'live' }) });
+    client.getWorktrees.mockResolvedValue([{ path: '/linked', branch: 'other' }]);
+    await provider.handle('history', message);
+    expect(provider.postToView).toHaveBeenLastCalledWith('history', expect.objectContaining({ requestId: 9, error: expect.stringMatching(/changed/) }));
+    await provider.handle('history', { ...message, root: '/stale' });
+    expect(provider.postToView).toHaveBeenLastCalledWith('history', expect.objectContaining({ error: expect.stringMatching(/Repository changed/) }));
+    provider.operationRunning = true;
+    await provider.handle('history', message);
+    expect(provider.postToView).toHaveBeenLastCalledWith('history', expect.objectContaining({ error: expect.stringMatching(/busy/) }));
+    expect(vscode.commands.executeCommand).not.toHaveBeenCalled();
+  });
   it('revalidates registered worktrees before opening a new window', async () => {
     const { provider, client } = harness(); const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'kivo-open-worktree-')); roots.push(dir);
     client.getWorktrees.mockResolvedValue([{ path: dir, branch: 'feature' }]);
@@ -218,5 +263,48 @@ describe('operation failure visibility and recovery', () => {
     vi.mocked(vscode.commands.executeCommand).mockClear(); client.getWorktrees.mockResolvedValue([]);
     await expect(provider.openRegisteredWorktree(client, dir)).rejects.toThrow('no longer registered');
     expect(vscode.commands.executeCommand).not.toHaveBeenCalled();
+  });
+  it.each(['Open Existing Worktree', 'Checkout Anyway', 'Cancel', undefined])('offers a native occupied-branch choice: %s', async choice => {
+    const { provider, client, root } = harness();
+    const review = { changeCount: 2, shared: { branch: 'feature/canvas', path: '/repo/canvas' }, signature: 'scoped' };
+    const checkoutAnyway = vi.fn(), checkout = vi.fn(), stashAndCheckout = vi.fn();
+    Object.assign(client, { checkoutAnyway, checkout, stashAndCheckout });
+    provider.openBranchWorktree = vi.fn();
+    client.checkCheckout.mockResolvedValue(review);
+    vi.mocked(vscode.window.showWarningMessage).mockResolvedValueOnce(choice ? { title: choice } : undefined);
+    await provider.handle('history', { type: 'checkout', root, branch: 'origin/feature/canvas', remote: true, force: true });
+    expect(vscode.window.showWarningMessage).toHaveBeenCalledWith('Worktree Conflict',
+      expect.objectContaining({ modal: true, detail: expect.stringContaining('/repo/canvas') }),
+      { title: 'Open Existing Worktree' }, { title: 'Checkout Anyway' }, { title: 'Cancel', isCloseAffordance: true });
+    expect(checkout).not.toHaveBeenCalled();
+    expect(stashAndCheckout).not.toHaveBeenCalled();
+    if (choice === 'Checkout Anyway') expect(checkoutAnyway).toHaveBeenCalledExactlyOnceWith('origin/feature/canvas', true, review);
+    else expect(checkoutAnyway).not.toHaveBeenCalled();
+    if (choice === 'Open Existing Worktree') expect(provider.openBranchWorktree).toHaveBeenCalledExactlyOnceWith('history',
+      expect.objectContaining({ root, branch: 'feature/canvas', mode: 'here', expectedPath: '/repo/canvas' }));
+    else expect(provider.openBranchWorktree).not.toHaveBeenCalled();
+  });
+  it('releases a timed-out switch and ignores a late Git response', async () => {
+    vi.useFakeTimers();
+    const { provider, root, client } = harness();
+    try {
+      let release!: (value: { path: string; status: string }) => void;
+      Object.assign(client, { getOccupiedWorktree: () => new Promise(resolve => { release = resolve; }) });
+      const message = { type: 'openWorktree', branch: 'topic', root, requestId: 10 };
+      const pending = provider.handle('history', message);
+      await vi.advanceTimersByTimeAsync(0);
+      await provider.handle('changes', { ...message, requestId: 11 });
+      expect(provider.postToView).toHaveBeenCalledWith('changes', expect.objectContaining({ error: expect.stringMatching(/already|Another/) }));
+      await vi.advanceTimersByTimeAsync(12001);
+      await pending;
+      expect(provider.postToView).toHaveBeenCalledWith('history', expect.objectContaining({ requestId: 10, error: expect.stringMatching(/No response/) }));
+      expect(provider.openingWorktree).toBeUndefined();
+      release({ path: '/stale', status: 'live' });
+      await vi.advanceTimersByTimeAsync(1);
+      expect(client.getWorktrees).not.toHaveBeenCalled();
+      expect(vscode.commands.executeCommand).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

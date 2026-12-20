@@ -141,8 +141,13 @@ async function verifyGraphAndDetails(page, openSurface) {
   assert.equal(await originalPreview.textContent(), mergeSubject);
   await page.keyboard.press('Escape');
   await search.hover();
+  const date = target.locator('time.log-date');
+  const fullTime = await date.getAttribute('title');
+  assert.match(fullTime, /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/);
+  assert.equal(await date.innerText(), fullTime.slice(0, 16), 'History shows the local date and time to the minute without hovering.');
+  assert.equal(await date.getAttribute('aria-label'), fullTime);
   const headDate = await headRow.locator('time.log-date').boundingBox();
-  const targetDate = await target.locator('time.log-date').boundingBox();
+  const targetDate = await date.boundingBox();
   assert.ok(Math.abs(headDate.x + headDate.width - targetDate.x - targetDate.width) <= 1, 'Dates share a trailing alignment.');
   assert.equal(await row(head).locator('.graph-edge.outgoing').count(), laneCount, 'The octopus merge needs all of its parent edges.');
   assert.equal(await target.locator(`.graph-node[data-lane="${inspectedLane}"]`).count(), 1, 'Lane IDs must be actual topology indices, not palette indices.');
