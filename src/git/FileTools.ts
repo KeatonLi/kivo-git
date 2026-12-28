@@ -64,8 +64,8 @@ export class FileTools {
     const change = (await this.client.workingTreeChanges()).find(item => item.path === file);
     const tracked = change?.originalPath || file;
     const head = (await this.run(['rev-parse', '--verify', 'HEAD'])).trim();
-    const raw = await this.run(['log', '--follow', '-M', '--no-show-signature', '--name-status', '-z',
-      '--format=%x00%H%x00%an%x00%aI%x00%s', '-n', String(limit + 1), head, '--', ':(literal)' + tracked], { signal });
+    const raw = await this.run(['log', '--date-order', '--follow', '-M', '--no-show-signature', '--name-status', '-z',
+      '--format=%x00%H%x00%an%x00%cI%x00%s', '-n', String(limit + 1), head, '--', ':(literal)' + tracked], { signal });
     const items = parseHistory(raw);
     return { head, items: items.slice(0, limit), more: items.length > limit, next: items[limit] };
   }

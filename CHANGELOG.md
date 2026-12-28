@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Interleave merged branches by commit time in History, search, file history and Worktree Review. Show the same commit time in details, even after a rebase or cherry-pick.
+
 - Add Switch Worktree and Previous Worktree commands, branch and path search, on-demand status, and direct worktree review.
 - Single-click for History and double-click or press Alt+Enter to request checkout. For occupied branches, choose Open Existing Worktree, Checkout Anyway or Cancel in a native dialog.
 - Revalidate the source and target after confirmation. Shared checkout bypasses only the other-worktree check and retains Git file protection.

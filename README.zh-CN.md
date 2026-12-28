@@ -39,7 +39,7 @@
 
 单击分支查看历史，双击或按 Alt+Enter 发起检出。若分支已被占用，可选 **Open Existing Worktree**、**Checkout Anyway** 或 **Cancel**。两个目录共用同一分支时，任何一方的提交都会影响另一方。AI 正在开发时，建议直接点分支旁的文件夹图标或右键在新窗口打开。
 
-**Switch** 支持按分支和目录搜索，旁边的左箭头可返回上一个工作树。History 列表直接显示本地日期和时间，悬停查看秒数。[查看快捷键、窗口偏好和文件保护规则](docs/WORKTREE_SWITCHING.md)。
+**Switch** 支持按分支和目录搜索，旁边的左箭头可返回上一个工作树。History 按提交时间从新到旧交错显示不同分支的提交，列表和详情都使用本地时区，悬停可查看秒数。若机器时钟偏差导致父提交时间更晚，子提交仍排在父提交上方。[查看快捷键、窗口偏好和文件保护规则](docs/WORKTREE_SWITCHING.md)。
 
 在 History 中打开 **Manage**，查看和打开已登记的工作树，使用尚未被占用的本地分支创建工作树，或通过 **New Branch Worktree from Current…** 从当前提交创建新分支及工作树。也可右键单个历史提交，选择 **New Branch in Worktree…** 从该提交开始。
 

@@ -18,6 +18,11 @@ import type { BranchSummary, CommitDetails, CommitFile, CommitSummary, GitChange
 import { fetchErrorCode, isDirtyIntegrationError, SyncError, type SyncPhase, type SyncStrategy } from './syncRecovery';
 
 const execFileAsync = promisify(execFile);
+// Order the whole walk before applying page limits. Git keeps children above
+// parents for the graph and interleaves branches by committer time (%cI).
+const historyOrder = '--date-order';
+const historyFormat = ['--date=iso-strict', '-z', '--pretty=format:%H%x1f%h%x1f%P%x1f%an%x1f%cI%x1f%s%x1e'];
+
 // Keep all lookups and writes in these two operations scoped to one upstream.
 const exactFetchOptions = ['--atomic', '--no-tags', '--no-prune', '--no-prune-tags', '--no-recurse-submodules',
   '--no-write-fetch-head', '--no-auto-maintenance', '--no-write-commit-graph', '--refmap='];
@@ -211,8 +216,8 @@ export class GitClient {
     const readPage = async (offset: number) => {
       // Request just the missing metadata plus one lookahead commit. File lists
       // stay on demand so large changes cannot exhaust the log output buffer.
-      const output = await this.run(['log', ...scope, '--topo-order', ...(offset ? [`--skip=${offset}`] : []),
-        '-n', String(safeLimit - offset + 1), '--date=iso-strict', '-z', '--pretty=format:%H%x1f%h%x1f%P%x1f%an%x1f%aI%x1f%s%x1e']);
+      const output = await this.run(['log', ...scope, historyOrder, ...(offset ? [`--skip=${offset}`] : []),
+        '-n', String(safeLimit - offset + 1), ...historyFormat]);
       return this.parseCommitLog(output, refs);
     };
     const prefix = cached?.nextHash && cached.limit < safeLimit ? cached : undefined;
@@ -255,7 +260,7 @@ export class GitClient {
       }
     }
     const scope = exactRef ? [exactRef] : ['--exclude=refs/stash', '--all', ...(head ? ['HEAD'] : [])];
-    const format = ['--date=iso-strict', '-z', '--pretty=format:%H%x1f%h%x1f%P%x1f%an%x1f%aI%x1f%s%x1e'];
+    const format = [...historyFormat];
     if (author) format.push(`--author=${author}`);
     if (ageDays) format.push(`--since=${new Date(Date.now() - ageDays * 86400000).toISOString()}`);
     if (query && !hashSearch) format.push('--regexp-ignore-case', '--fixed-strings', `--grep=${query}`);
@@ -264,7 +269,7 @@ export class GitClient {
     if (pathFilter && filters.followFile && (query || author)) {
       // Filtering out the rename itself with --grep/--author stops Git's --follow.
       // Trace the file first, then filter only its commits in the original order.
-      const history = await this.run(['log', ...scope, '--topo-order', '--follow', '--format=%H', '--', `:(literal)${pathFilter}`]);
+      const history = await this.run(['log', ...scope, historyOrder, '--follow', '--format=%H', '--', `:(literal)${pathFilter}`]);
       const ids = history.split('\n').filter(id => id && (!hashSearch || id === hashSearch));
       for (let i = 0; i < ids.length && matches.length <= safeLimit; i += 256) {
         const input = ids.slice(i, i + 256).join('\n') + '\n';
@@ -273,7 +278,7 @@ export class GitClient {
       }
     } else {
       // -n can re-enable walking even with --no-walk, returning an unrelated ancestor.
-      const revisions = hashSearch ? ['--no-walk', hashSearch] : [...scope, '--topo-order', '-n', String(safeLimit + 1)];
+      const revisions = hashSearch ? ['--no-walk', hashSearch] : [...scope, historyOrder, '-n', String(safeLimit + 1)];
       const args = ['log', ...revisions, ...format];
       if (pathFilter && filters.followFile) {
         args.push('--follow', '--', `:(literal)${pathFilter}`);
@@ -353,7 +358,7 @@ export class GitClient {
     if (!/^[0-9a-f]{4,64}$/i.test(hash)) throw new Error('Invalid commit hash.');
     if (!this.store) await this.initialize();
     const [metadata, body, parents, branches] = await Promise.all([
-      this.run(['show', '-s', '--format=%H%x1f%an%x1f%aI%x1f%s', hash]),
+      this.run(['show', '-s', '--format=%H%x1f%an%x1f%cI%x1f%s', hash]),
       this.run(['show', '-s', '--format=%B', hash]),
       this.run(['rev-list', '--parents', '-n', '1', hash]),
       this.getBranches()

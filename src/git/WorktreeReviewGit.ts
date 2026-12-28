@@ -225,8 +225,8 @@ async function commitExists(objects: ObjectRunner, oid: string | undefined): Pro
 async function readLog(objects: ObjectRunner, tip: string, limit: number, exclude?: string, offset = 0): Promise<WorktreeReviewWindow> {
   // `-z` frames the records. Use NULs for the individual well-formed Git
   // fields, so ordinary Unicode, newlines and other controls are not separators.
-  const output = await objects(['log', '--topo-order', '--no-show-signature', `--skip=${offset}`, '-n', String(limit + 1), '-z',
-    '--format=%H%x00%h%x00%aI%x00%an%x00%s', tip, ...(exclude ? [`^${exclude}`] : []), '--']);
+  const output = await objects(['log', '--date-order', '--no-show-signature', `--skip=${offset}`, '-n', String(limit + 1), '-z',
+    '--format=%H%x00%h%x00%cI%x00%an%x00%s', tip, ...(exclude ? [`^${exclude}`] : []), '--']);
   const fields = output.split('\0');
   const commits: WorktreeReviewCommit[] = [];
   for (let index = 0; index + 4 < fields.length; index += 5) {

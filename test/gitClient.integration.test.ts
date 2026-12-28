@@ -723,6 +723,42 @@ describe('GitClient integration', { timeout: 15_000 }, () => {
     expect(rootDetails.files.map((file) => file.path)).toContain('alpha.txt');
   });
 
+  it('interleaves merged branches by commit time before pagination and search', async () => {
+    const root = await createRepository();
+    const tree = await git(root, ['rev-parse', 'HEAD^{tree}']);
+    const commit = async (subject: string, minutesAgo: number, ...parents: string[]) => {
+      const date = new Date(Date.parse('2026-12-28T12:00:00Z') - minutesAgo * 60000).toISOString();
+      const result = await execFileAsync('git', ['commit-tree', tree, '-m', subject, ...parents.flatMap(p => ['-p', p])], {
+        cwd: root, encoding: 'utf8',
+        env: { ...process.env, GIT_COMMITTER_DATE: date, GIT_AUTHOR_DATE: subject === 'recent' ? '2026-12-20T12:00:00Z' : date }
+      });
+      return result.stdout.trim();
+    };
+    const base = await commit('base', 6000);
+    const older = await commit('older', 4320, base);
+    const side = await commit('side', 360, older);
+    const previous = await commit('previous', 7, base);
+    const recent = await commit('recent', 5, previous);
+    const merge = await commit('merge', 4, recent, side);
+    await git(root, ['branch', 'release', merge]);
+    const client = new GitClient(root);
+    const expected = [merge, recent, previous, side, older, base];
+    const first = await client.snapshot(2, 'release');
+    expect(first.commits.map(row => row.hash)).toEqual(expected.slice(0, 2));
+    expect(first.commitsHasMore).toBe(true);
+    const full = await client.snapshot(6, 'release');
+    expect(full.commits.map(row => row.hash)).toEqual(expected);
+    expect(full.commits[0]?.parents).toEqual([recent, side]);
+    expect(full.commitsHasMore).toBe(false);
+    const search = await client.searchCommits({ ref: 'release', author: 'IdeaGit Test' }, 3);
+    expect(search.commits.map(row => row.hash)).toEqual(expected.slice(0, 3));
+    expect(search.hasMore).toBe(true);
+    const time = Date.parse('2026-12-28T11:55:00Z');
+    for (const row of [first.commits[1], search.commits[1], await client.commitDetails(recent)]) {
+      expect(Date.parse(row!.date)).toBe(time);
+    }
+  });
+
   it('appends past 400 commits without gaps or duplicates across a merge', async () => {
     const root = await createRepository();
     // Build a deep history in one process so CI does not need hundreds of git invocations.
@@ -736,7 +772,7 @@ describe('GitClient integration', { timeout: 15_000 }, () => {
       const child = execFile('git', ['fast-import', '--quiet'], { cwd: root }, error => error ? reject(error) : resolve());
       child.stdin!.end(input);
     });
-    const expected = (await git(root, ['rev-list', '--topo-order', 'history'])).split('\n');
+    const expected = (await git(root, ['rev-list', '--date-order', 'history'])).split('\n');
     expect(expected).toHaveLength(493);
     const client = new GitClient(root);
     for (const limit of [80, 160, 240, 320, 400, 480, 560]) {
