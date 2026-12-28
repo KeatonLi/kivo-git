@@ -112,7 +112,7 @@ describe('read-only Worktree Review Git data', { timeout: 45_000 }, () => {
     expect(range).toEqual({ tip: entry.head, exclude: base });
     expect(Object.isFrozen(range)).toBe(true);
     expect(initial.hasMore).toBe(true);
-    const expected = (await git(root, 'rev-list', '--topo-order', entry.head!, `^${base}`)).split(/\r?\n/);
+    const expected = (await git(root, 'rev-list', '--date-order', entry.head!, `^${base}`)).split(/\r?\n/);
     expect(initial.commits.map(commit => commit.hash)).toEqual(expected.slice(0, 20));
 
     await git(root, 'update-ref', 'refs/heads/linked', base, entry.head!);
